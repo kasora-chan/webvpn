@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>需要访问密码 - Web Proxy Pro</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:20px}
+  .card{width:100%;max-width:400px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:28px}
+  h2{margin:0 0 8px;font-size:20px}
+  p{margin:0 0 18px;color:#94a3b8;font-size:13px}
+  .err{margin-bottom:14px;padding:10px;border-radius:8px;background:#7f1d1d;color:#fecaca;font-size:13px}
+  input{width:100%;padding:12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;margin-bottom:12px}
+  button{width:100%;padding:12px;border-radius:8px;border:none;background:#0284c7;color:#fff;font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>受保护的代理节点</h2>
+  <p>请输入访问密码（验证通过后 7 天内免验证）</p>
+  {{if .IsError}}
+  <div class="err">密码错误，请重新输入</div>
+  {{end}}
+  <form id="af" method="POST" action="/__wp/auth">
+    <input id="p" type="password" name="password" placeholder="输入访问密码" autofocus required>
+    <input id="d" type="hidden" name="digest">
+    <button type="submit">验证并继续</button>
+  </form>
+</div>
+<script>
+document.getElementById('af').addEventListener('submit', async function(e) {
+  if (window.crypto && crypto.subtle) {
+    e.preventDefault();
+    const pwd = document.getElementById('p').value;
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pwd));
+    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    document.getElementById('d').value = hex;
+    document.getElementById('p').value = '';
+    this.submit();
+  }
+});
+</script>
+</body>
+</html>

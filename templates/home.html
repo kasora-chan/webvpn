@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Web Proxy Pro (Go Edition)</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
+  .card{width:100%;max-width:560px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:32px;box-shadow:0 20px 40px rgba(0,0,0,.4)}
+  h1{margin:0 0 8px;font-size:24px;font-weight:700}
+  p.sub{margin:0 0 24px;color:#94a3b8;font-size:14px}
+  form{display:flex;gap:10px}
+  input[type=text]{flex:1;padding:12px 16px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:15px;outline:none}
+  input[type=text]:focus{border-color:#38bdf8}
+  button{padding:12px 22px;border-radius:10px;border:none;background:#0284c7;color:#fff;font-weight:600;font-size:15px;cursor:pointer}
+  button:hover{background:#0369a1}
+  .links{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap}
+  .links a{padding:6px 12px;border-radius:8px;background:#334155;color:#e2e8f0;text-decoration:none;font-size:13px}
+  .links a:hover{background:#475569}
+  .resume{margin-top:16px;padding:10px 14px;border-radius:8px;background:rgba(56,189,248,.12);font-size:13px;color:#bae6fd}
+  .resume a{color:#38bdf8;font-weight:600;text-decoration:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Web Proxy Pro <span style="font-size:13px;color:#38bdf8;font-weight:500">v2.6 Go</span></h1>
+  <p class="sub">输入任意网址或直接使用 <code>/https://目标域名/</code> 访问</p>
+  <form id="f">
+    <input id="u" type="text" placeholder="例如 https://www.wikipedia.org 或 github.com" autofocus required>
+    <button type="submit">立即访问</button>
+  </form>
+  {{if .LastTarget}}
+  <div class="resume">上次访问：<a href="/{{.LastTargetClean}}/">继续访问 {{.LastTarget}} →</a></div>
+  {{end}}
+  <div class="links">
+    <a href="/https://www.wikipedia.org/">Wikipedia</a>
+    <a href="/https://github.com/">GitHub</a>
+    <a href="/https://www.google.com/">Google</a>
+    <a href="/https://duckduckgo.com/">DuckDuckGo</a>
+    <a href="/https://news.ycombinator.com/">Hacker News</a>
+  </div>
+</div>
+<script>
+document.getElementById('f').addEventListener('submit', function(e) {
+  e.preventDefault();
+  var v = document.getElementById('u').value.trim();
+  if (!v) return;
+  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+  location.href = '/' + v;
+});
+</script>
+</body>
+</html>

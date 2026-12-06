@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -28,10 +30,110 @@ const (
 	CookiePrefix      = "__wp_c_"
 )
 
-// rawRedirect 直接写入 Location 响应头，避免 Go 标准库 http.Redirect 内部调用 path.Clean 把 "https://" 压缩成 "https:/"
+// rawRedirect 直接写入 Location 响应头，防止 http.Redirect 调用 path.Clean 把 "https://" 压缩成 "https:/"
 func rawRedirect(w http.ResponseWriter, location string, code int) {
 	w.Header().Set("Location", location)
 	w.WriteHeader(code)
+}
+
+// ======================= 磁盘资源与模板热加载管理器 =======================
+
+type AssetLoader struct {
+	baseDir string
+	mu      sync.RWMutex
+
+	hookBody  []byte
+	hookMtime time.Time
+
+	tpls      map[string]*template.Template
+	tplMtimes map[string]time.Time
+}
+
+func NewAssetLoader(baseDir string) (*AssetLoader, error) {
+	loader := &AssetLoader{
+		baseDir:   baseDir,
+		tpls:      make(map[string]*template.Template),
+		tplMtimes: make(map[string]time.Time),
+	}
+	// 启动时校验文件是否存在并预热加载
+	if _, err := loader.GetHookJS(); err != nil {
+		return nil, fmt.Errorf("加载 static/hook.js 失败: %w", err)
+	}
+	for _, name := range []string{"home.html", "auth.html"} {
+		if _, err := loader.getTemplate(name); err != nil {
+			return nil, fmt.Errorf("加载 templates/%s 失败: %w", name, err)
+		}
+	}
+	return loader, nil
+}
+
+func (a *AssetLoader) GetHookJS() ([]byte, error) {
+	fp := filepath.Join(a.baseDir, "static", "hook.js")
+	info, err := os.Stat(fp)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.RLock()
+	if a.hookBody != nil && info.ModTime().Equal(a.hookMtime) {
+		body := a.hookBody
+		a.mu.RUnlock()
+		return body, nil
+	}
+	a.mu.RUnlock()
+
+	data, err := os.ReadFile(fp)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	a.hookBody = data
+	a.hookMtime = info.ModTime()
+	a.mu.Unlock()
+	return data, nil
+}
+
+func (a *AssetLoader) getTemplate(name string) (*template.Template, error) {
+	fp := filepath.Join(a.baseDir, "templates", name)
+	info, err := os.Stat(fp)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.RLock()
+	if tpl, ok := a.tpls[name]; ok && info.ModTime().Equal(a.tplMtimes[name]) {
+		a.mu.RUnlock()
+		return tpl, nil
+	}
+	a.mu.RUnlock()
+
+	tpl, err := template.ParseFiles(fp)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	a.tpls[name] = tpl
+	a.tplMtimes[name] = info.ModTime()
+	a.mu.Unlock()
+	return tpl, nil
+}
+
+func (a *AssetLoader) RenderTemplate(w http.ResponseWriter, status int, name string, data any) {
+	tpl, err := a.getTemplate(name)
+	if err != nil {
+		http.Error(w, "Template load error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var buf bytes.Buffer
+	if err := tpl.Execute(&buf, data); err != nil {
+		http.Error(w, "Template render error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
 }
 
 // ======================= 内存边缘缓存层 (v2.4 Cache API 等价实现) =======================
@@ -94,7 +196,6 @@ var (
 	reBadCrawlers = regexp.MustCompile(`(?i)(Bytespider|PetalBot|SemrushBot|AhrefsBot|MJ12bot|DotBot|BLEXBot)`)
 	reStaticExt   = regexp.MustCompile(`(?i)\.(js|mjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|ogg|wasm)$`)
 
-	// HTML 属性剥离与重写
 	reStripIntegrity = regexp.MustCompile(`(?i)\s+(integrity|crossorigin|nonce)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
 	reStripCSPMeta   = regexp.MustCompile(`(?i)<meta[^>]+http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>`)
 	reHTMLAttr       = regexp.MustCompile(`(?i)\b(href|src|action|formaction|poster|data)\s*=\s*("([^"]*)"|'([^']*)')`)
@@ -102,11 +203,9 @@ var (
 	reMetaRefresh    = regexp.MustCompile(`(?i)(<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["']\s*\d+\s*;\s*url=)([^"'>]+)(["'])`)
 	reHeadTag        = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
 
-	// CSS url() 与 @import 重写
 	reCSSUrl    = regexp.MustCompile(`(?i)url\(\s*(['"]?)([^'")]+)(['"]?)\s*\)`)
 	reCSSImport = regexp.MustCompile(`(?i)@import\s+(['"])([^'"]+)(['"])`)
 
-	// v2.6 源码级 location 替换
 	reWinDocLoc = regexp.MustCompile(`\b(window|document|self|globalThis)\.location\b`)
 	reBareLoc   = regexp.MustCompile(`(^|[^\w$.])location\.(href|replace|assign|reload|origin|protocol|host|hostname|port|pathname|search|hash)\b`)
 	reAssignLoc = regexp.MustCompile(`(^|[^\w$.])location(\s*=\s*[^=])`)
@@ -117,10 +216,20 @@ var (
 type ProxyServer struct {
 	password     string
 	passwordHash string
+	assets       *AssetLoader
 	httpClient   *http.Client
 }
 
-func NewProxyServer(password string) *ProxyServer {
+type homeTemplateData struct {
+	LastTarget      string
+	LastTargetClean string
+}
+
+type authTemplateData struct {
+	IsError bool
+}
+
+func NewProxyServer(password string, assets *AssetLoader) *ProxyServer {
 	var hash string
 	if password != "" {
 		sum := sha256.Sum256([]byte(password))
@@ -143,6 +252,7 @@ func NewProxyServer(password string) *ProxyServer {
 	return &ProxyServer{
 		password:     password,
 		passwordHash: hash,
+		assets:       assets,
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   60 * time.Second,
@@ -168,25 +278,28 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. 客户端 Hook 脚本 (v2.3 长缓存 + 版本化)
+	// 3. 客户端 Hook 脚本 (从 static/hook.js 读取)
 	if r.URL.Path == "/__wp/hook.js" {
+		hookJS, err := s.assets.GetHookJS()
+		if err != nil {
+			http.Error(w, "Failed to load hook.js", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(clientHookJS))
+		_, _ = w.Write(hookJS)
 		return
 	}
 
-	// 4. 访问密码校验与登录提交 (v2.5 分级拒绝)
+	// 4. 访问密码校验与登录提交 (渲染 templates/auth.html)
 	if r.URL.Path == "/__wp/auth" && r.Method == http.MethodPost {
 		s.handleAuthSubmit(w, r)
 		return
 	}
 	if !s.isAuthorized(r) {
 		if isNavigationRequest(r) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(renderAuthPage(false)))
+			s.assets.RenderTemplate(w, http.StatusUnauthorized, "auth.html", authTemplateData{IsError: false})
 		} else {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
@@ -195,7 +308,7 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. 首页与固定入口 (v2.2 根路径恒定首页)
+	// 5. 首页与固定入口 (渲染 templates/home.html)
 	if (r.URL.Path == "/" && r.URL.RawQuery == "") || r.URL.Path == "/__wp/home" {
 		lastTarget := ""
 		if c, err := r.Cookie("wp_last"); err == nil {
@@ -203,13 +316,15 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				lastTarget = decoded
 			}
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(renderHomePage(lastTarget)))
+		s.assets.RenderTemplate(w, http.StatusOK, "home.html", homeTemplateData{
+			LastTarget:      lastTarget,
+			LastTargetClean: strings.TrimRight(lastTarget, "/"),
+		})
 		return
 	}
 
-	// 6. 解析目标 URL 与规范化 302 重定向 (v2.5 / v2.6)
+	// 6. 解析目标 URL 与规范化 302 重定向
 	targetURL, needCanonicalRedirect := s.resolveTargetURL(r)
 	if targetURL == nil {
 		rawRedirect(w, "/__wp/home", http.StatusFound)
@@ -241,7 +356,6 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 	}
 	rawQuery := r.URL.RawQuery
 
-	// 兼容入口 1: /?url=xxx -> 302 到根路径规范形式
 	if r.URL.Path == "/" && r.URL.Query().Get("url") != "" {
 		u := normalizeInputURL(r.URL.Query().Get("url"))
 		if u != nil {
@@ -249,7 +363,6 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 		}
 	}
 
-	// 兼容入口 2: /p/<encoded_or_raw> -> 302 到根路径规范形式
 	if strings.HasPrefix(rawPath, "/p/") {
 		rest := strings.TrimPrefix(rawPath, "/p/")
 		if decoded, err := url.PathUnescape(rest); err == nil {
@@ -267,13 +380,11 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 		}
 	}
 
-	// 主入口 (v2.6): /https://target.com/path 或单斜杠 /https:/target.com/path
 	trimmed := strings.TrimPrefix(rawPath, "/")
 	lowerTrimmed := strings.ToLower(trimmed)
 	if strings.HasPrefix(lowerTrimmed, "http://") || strings.HasPrefix(lowerTrimmed, "https://") ||
 		strings.HasPrefix(lowerTrimmed, "http:/") || strings.HasPrefix(lowerTrimmed, "https:/") {
 
-		// 单斜杠塌缩在内存中静默还原为双斜杠，直接代理，不触发 302 循环
 		if strings.HasPrefix(lowerTrimmed, "https:/") && !strings.HasPrefix(lowerTrimmed, "https://") {
 			trimmed = "https://" + strings.TrimLeft(trimmed[len("https:/"):], "/")
 		} else if strings.HasPrefix(lowerTrimmed, "http:/") && !strings.HasPrefix(lowerTrimmed, "http://") {
@@ -287,7 +398,6 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 		u, err := url.Parse(fullSpec)
 		if err == nil && u.Host != "" {
 			needsRedirect := false
-			// 仅当协议或 Host 含大写字母时才执行 302 规范化
 			if u.Scheme != strings.ToLower(u.Scheme) || u.Host != strings.ToLower(u.Host) {
 				u.Scheme = strings.ToLower(u.Scheme)
 				u.Host = strings.ToLower(u.Host)
@@ -300,7 +410,6 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 		}
 	}
 
-	// 无协议域名入口: /wikipedia.org/wiki/Go -> 302 到 /https://wikipedia.org/wiki/Go
 	firstSeg := strings.SplitN(trimmed, "/", 2)[0]
 	if isLikelyDomain(firstSeg) {
 		fullSpec := "https://" + trimmed
@@ -315,7 +424,6 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 		}
 	}
 
-	// 非根裸路径兜底: 读取 wp_last cookie 拼接 (如 /favicon.ico, /api/data)
 	if c, err := r.Cookie("wp_last"); err == nil && c.Value != "" {
 		if lastOrigin, err := url.QueryUnescape(c.Value); err == nil {
 			if base, err := url.Parse(lastOrigin); err == nil && base.Host != "" {
@@ -377,7 +485,6 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	isStaticSub := isStaticSubresource(r, targetURL)
 	cacheKey := r.Method + ":" + targetURL.String()
 
-	// 1. 显式边缘缓存查询 (v2.4)
 	if isStaticSub && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		if entry, ok := defaultCache.Get(cacheKey); ok {
 			for k, vals := range entry.headers {
@@ -394,7 +501,6 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 		}
 	}
 
-	// 2. 构造上游请求与请求头保真 (v2.1)
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), r.Body)
 	if err != nil {
 		http.Error(w, "Invalid upstream request: "+err.Error(), http.StatusBadGateway)
@@ -412,16 +518,13 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	}
 	defer resp.Body.Close()
 
-	// 3. 响应头清理与重写
 	outHeader := make(http.Header)
 	copyAndSanitizeResponseHeaders(resp.Header, outHeader, targetURL, proxyOrigin)
 
-	// 4. Set-Cookie 父域转换
 	if !isStaticSub {
 		rewriteSetCookies(resp.Header.Values("Set-Cookie"), outHeader, targetURL, r.TLS != nil)
 	}
 
-	// 更新 wp_last 导航 Cookie (仅顶层导航更新)
 	if isNavigationRequest(r) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		originVal := url.QueryEscape(targetURL.Scheme + "://" + targetURL.Host)
 		outHeader.Add("Set-Cookie", fmt.Sprintf("wp_last=%s; Path=/; Max-Age=604800; SameSite=Lax", originVal))
@@ -432,7 +535,6 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	needsCSSRewrite := strings.Contains(contentType, "text/css")
 	needsJSRewrite := strings.Contains(contentType, "javascript") || strings.Contains(contentType, "ecmascript")
 
-	// 5. 非重写类资源：Gzip 压缩体连头带体直通 (v2.4)
 	if !needsHTMLRewrite && !needsCSSRewrite && !needsJSRewrite {
 		if isStaticSub {
 			outHeader.Set("Cache-Control", BrowserCacheCC)
@@ -463,7 +565,6 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
-	// 6. 需要重写的资源 (HTML / CSS / JS)：读取并自适应魔数解压
 	maxLimit := int64(MaxAssetRewrite)
 	if needsHTMLRewrite {
 		maxLimit = int64(MaxHTMLRewriteLen)
@@ -487,7 +588,6 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
-	// 魔数探测解压 (0x1f 0x8b)
 	plainBytes := rawBytes
 	isGzipped := len(rawBytes) >= 2 && rawBytes[0] == 0x1f && rawBytes[1] == 0x8b
 	if isGzipped {
@@ -617,7 +717,7 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 	htmlStr = rewriteLocationSource(htmlStr)
 
 	hookTag := fmt.Sprintf(`<script src="/__wp/hook.js?v=%s" data-target="%s"></script>`,
-		HookVersion, htmlEscape(targetURL.String()))
+		HookVersion, template.HTMLEscapeString(targetURL.String()))
 	if loc := reHeadTag.FindStringIndex(htmlStr); loc != nil {
 		htmlStr = htmlStr[:loc[1]] + hookTag + htmlStr[loc[1]:]
 	} else {
@@ -946,9 +1046,7 @@ func (s *ProxyServer) handleAuthSubmit(w http.ResponseWriter, r *http.Request) {
 		rawRedirect(w, "/", http.StatusFound)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte(renderAuthPage(true)))
+	s.assets.RenderTemplate(w, http.StatusUnauthorized, "auth.html", authTemplateData{IsError: true})
 }
 
 func isNavigationRequest(r *http.Request) bool {
@@ -990,335 +1088,6 @@ func getProxyOrigin(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-func htmlEscape(s string) string {
-	r := strings.NewReplacer(`&`, `&amp;`, `"`, `&quot;`, `<`, `&lt;`, `>`, `&gt;`)
-	return r.Replace(s)
-}
-
-// ======================= 客户端 Hook 脚本 (v2.6) =======================
-
-const clientHookJS = `(function() {
-  if (window.__wpHooked) return;
-  window.__wpHooked = true;
-
-  const curScript = document.currentScript || document.querySelector('script[data-target]');
-  const initTarget = (curScript && curScript.getAttribute('data-target')) || '';
-  let targetURLObj;
-  try {
-    targetURLObj = new URL(initTarget || location.pathname.slice(1));
-  } catch (e) {
-    return;
-  }
-
-  const proxyOrigin = location.origin;
-
-  function normalizeScheme(raw) {
-    if (/^https:\/[^/]/i.test(raw)) return 'https://' + raw.slice(7);
-    if (/^http:\/[^/]/i.test(raw)) return 'http://' + raw.slice(6);
-    return raw;
-  }
-
-  function unwrapURL(u) {
-    try {
-      const parsed = new URL(u, proxyOrigin);
-      if (parsed.origin === proxyOrigin) {
-        const raw = normalizeScheme(parsed.pathname.slice(1) + parsed.search + parsed.hash);
-        if (/^https?:\/\//i.test(raw)) return raw;
-      }
-    } catch (e) {}
-    return targetURLObj.href;
-  }
-
-  function wrapURL(raw) {
-    if (!raw || typeof raw !== 'string') return raw;
-    const t = raw.trim();
-    if (!t || /^(javascript:|data:|blob:|mailto:|tel:|#)/i.test(t)) return raw;
-    if (t.startsWith(proxyOrigin + '/http://') || t.startsWith(proxyOrigin + '/https://') ||
-        t.startsWith('/http://') || t.startsWith('/https://') || t.startsWith('/__wp/')) {
-      return raw;
-    }
-    try {
-      const currentReal = new URL(unwrapURL(location.href));
-      const resolved = new URL(t, currentReal);
-      if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
-        return proxyOrigin + '/' + resolved.href;
-      }
-      if (resolved.protocol === 'ws:' || resolved.protocol === 'wss:') {
-        const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-        const httpEquivalent = (resolved.protocol === 'wss:' ? 'https://' : 'http://') + resolved.host + resolved.pathname + resolved.search;
-        return wsProto + location.host + '/' + httpEquivalent;
-      }
-    } catch (e) {}
-    return raw;
-  }
-
-  const locStub = {
-    get href() { return unwrapURL(location.href); },
-    set href(v) { location.href = wrapURL(String(v)); },
-    get origin() { return new URL(this.href).origin; },
-    get protocol() { return new URL(this.href).protocol; },
-    set protocol(v) { const u = new URL(this.href); u.protocol = v; location.href = wrapURL(u.href); },
-    get host() { return new URL(this.href).host; },
-    set host(v) { const u = new URL(this.href); u.host = v; location.href = wrapURL(u.href); },
-    get hostname() { return new URL(this.href).hostname; },
-    set hostname(v) { const u = new URL(this.href); u.hostname = v; location.href = wrapURL(u.href); },
-    get port() { return new URL(this.href).port; },
-    set port(v) { const u = new URL(this.href); u.port = v; location.href = wrapURL(u.href); },
-    get pathname() { return new URL(this.href).pathname; },
-    set pathname(v) { const u = new URL(this.href); u.pathname = v; location.href = wrapURL(u.href); },
-    get search() { return new URL(this.href).search; },
-    set search(v) { const u = new URL(this.href); u.search = v; location.href = wrapURL(u.href); },
-    get hash() { return location.hash; },
-    set hash(v) { location.hash = v; },
-    assign(v) { location.assign(wrapURL(String(v))); },
-    replace(v) { location.replace(wrapURL(String(v))); },
-    reload(f) { location.reload(f); },
-    toString() { return this.href; }
-  };
-
-  const wpLocProxy = new Proxy(locStub, {
-    get(t, p) { return p in t ? t[p] : location[p]; },
-    set(t, p, v) { if (p in t) { t[p] = v; return true; } location[p] = v; return true; }
-  });
-
-  Object.defineProperty(window, '__wpLocation', {
-    configurable: true,
-    get() { return wpLocProxy; },
-    set(v) { location.href = wrapURL(String(v)); }
-  });
-  Object.defineProperty(document, '__wpLocation', {
-    configurable: true,
-    get() { return wpLocProxy; },
-    set(v) { location.href = wrapURL(String(v)); }
-  });
-
-  ['URL', 'documentURI', 'baseURI'].forEach(prop => {
-    try {
-      Object.defineProperty(Document.prototype, prop, {
-        configurable: true,
-        get() { return unwrapURL(location.href); }
-      });
-    } catch (e) {}
-  });
-
-  const origFetch = window.fetch;
-  if (origFetch) {
-    window.fetch = function(input, init) {
-      if (typeof input === 'string') {
-        input = wrapURL(input);
-      } else if (input instanceof URL) {
-        input = wrapURL(input.href);
-      } else if (input && typeof input.url === 'string') {
-        input = new Request(wrapURL(input.url), input);
-      }
-      return origFetch.call(this, input, init);
-    };
-  }
-
-  const origXHROpen = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-    return origXHROpen.call(this, method, wrapURL(String(url)), ...rest);
-  };
-
-  const origOpen = window.open;
-  window.open = function(url, ...rest) {
-    return origOpen.call(this, url ? wrapURL(String(url)) : url, ...rest);
-  };
-
-  if (navigator.sendBeacon) {
-    const origBeacon = navigator.sendBeacon.bind(navigator);
-    navigator.sendBeacon = function(url, data) {
-      return origBeacon(wrapURL(String(url)), data);
-    };
-  }
-
-  if (window.EventSource) {
-    const OrigES = window.EventSource;
-    window.EventSource = function(url, cfg) {
-      return new OrigES(wrapURL(String(url)), cfg);
-    };
-  }
-
-  if (window.WebSocket) {
-    const OrigWS = window.WebSocket;
-    window.WebSocket = function(url, protocols) {
-      const wrapped = wrapURL(String(url));
-      return protocols ? new OrigWS(wrapped, protocols) : new OrigWS(wrapped);
-    };
-    window.WebSocket.prototype = OrigWS.prototype;
-  }
-
-  ['pushState', 'replaceState'].forEach(fn => {
-    const orig = History.prototype[fn];
-    History.prototype[fn] = function(state, title, url) {
-      return orig.call(this, state, title, url ? wrapURL(String(url)) : url);
-    };
-  });
-
-  const urlAttrs = new Set(['href', 'src', 'action', 'formaction', 'poster', 'data']);
-  const origSetAttr = Element.prototype.setAttribute;
-  Element.prototype.setAttribute = function(name, val) {
-    const ln = String(name).toLowerCase();
-    if (ln === 'integrity' || ln === 'crossorigin' || ln === 'nonce') return;
-    if (urlAttrs.has(ln)) val = wrapURL(String(val));
-    return origSetAttr.call(this, name, val);
-  };
-
-  function rewriteNodeTree(root) {
-    if (!root || root.nodeType !== 1) return;
-    const nodes = [root, ...(root.querySelectorAll ? root.querySelectorAll('*') : [])];
-    for (const el of nodes) {
-      if (el.hasAttribute('integrity')) el.removeAttribute('integrity');
-      if (el.hasAttribute('crossorigin')) el.removeAttribute('crossorigin');
-      for (const attr of urlAttrs) {
-        if (el.hasAttribute(attr)) {
-          const v = el.getAttribute(attr);
-          const w = wrapURL(v);
-          if (w !== v) origSetAttr.call(el, attr, w);
-        }
-      }
-    }
-  }
-
-  const obs = new MutationObserver(mutations => {
-    for (const m of mutations) {
-      for (const n of m.addedNodes) rewriteNodeTree(n);
-    }
-  });
-  obs.observe(document.documentElement || document, { childList: true, subtree: true });
-
-  window.addEventListener('error', e => {
-    const t = e.target;
-    if (t && t.tagName === 'SCRIPT' && t.src && !t.dataset.wpRetried) {
-      t.dataset.wpRetried = '1';
-      const s = document.createElement('script');
-      s.src = wrapURL(t.src);
-      s.async = t.async;
-      t.replaceWith(s);
-    }
-  }, true);
-
-  window.addEventListener('click', e => {
-    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a) return;
-    const raw = a.getAttribute('href');
-    const wrapped = wrapURL(raw);
-    if (wrapped !== raw) origSetAttr.call(a, 'href', wrapped);
-  }, true);
-})();
-`
-
-// ======================= 内置 UI 页面 (首页 & 密码页) =======================
-
-func renderHomePage(lastTarget string) string {
-	resumeBlock := ""
-	if lastTarget != "" {
-		escaped := htmlEscape(lastTarget)
-		resumeBlock = fmt.Sprintf(`<div class="resume">上次访问：<a href="/%s/">继续访问 %s →</a></div>`, strings.TrimRight(escaped, "/"), escaped)
-	}
-	return fmt.Sprintf(`<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Web Proxy Pro (Go Edition)</title>
-<style>
-  *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
-  .card{width:100%%;max-width:560px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:32px;box-shadow:0 20px 40px rgba(0,0,0,.4)}
-  h1{margin:0 0 8px;font-size:24px;font-weight:700}
-  p.sub{margin:0 0 24px;color:#94a3b8;font-size:14px}
-  form{display:flex;gap:10px}
-  input[type=text]{flex:1;padding:12px 16px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:15px;outline:none}
-  input[type=text]:focus{border-color:#38bdf8}
-  button{padding:12px 22px;border-radius:10px;border:none;background:#0284c7;color:#fff;font-weight:600;font-size:15px;cursor:pointer}
-  button:hover{background:#0369a1}
-  .links{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap}
-  .links a{padding:6px 12px;border-radius:8px;background:#334155;color:#e2e8f0;text-decoration:none;font-size:13px}
-  .links a:hover{background:#475569}
-  .resume{margin-top:16px;padding:10px 14px;border-radius:8px;background:rgba(56,189,248,.12);font-size:13px;color:#bae6fd}
-  .resume a{color:#38bdf8;font-weight:600;text-decoration:none}
-</style>
-</head>
-<body>
-<div class="card">
-  <h1>Web Proxy Pro <span style="font-size:13px;color:#38bdf8;font-weight:500">v2.6 Go</span></h1>
-  <p class="sub">输入任意网址或直接使用 <code>/https://目标域名/</code> 访问</p>
-  <form id="f">
-    <input id="u" type="text" placeholder="例如 https://www.wikipedia.org 或 github.com" autofocus required>
-    <button type="submit">立即访问</button>
-  </form>
-  %s
-  <div class="links">
-    <a href="/https://www.wikipedia.org/">Wikipedia</a>
-    <a href="/https://github.com/">GitHub</a>
-    <a href="/https://www.google.com/">Google</a>
-    <a href="/https://duckduckgo.com/">DuckDuckGo</a>
-    <a href="/https://news.ycombinator.com/">Hacker News</a>
-  </div>
-</div>
-<script>
-document.getElementById('f').addEventListener('submit', function(e) {
-  e.preventDefault();
-  var v = document.getElementById('u').value.trim();
-  if (!v) return;
-  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
-  location.href = '/' + v;
-});
-</script>
-</body>
-</html>`, resumeBlock)
-}
-
-func renderAuthPage(isError bool) string {
-	errBanner := ""
-	if isError {
-		errBanner = `<div style="margin-bottom:14px;padding:10px;border-radius:8px;background:#7f1d1d;color:#fecaca;font-size:13px">密码错误，请重新输入</div>`
-	}
-	return fmt.Sprintf(`<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>需要访问密码 - Web Proxy Pro</title>
-<style>
-  *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:20px}
-  .card{width:100%%;max-width:400px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:28px}
-  h2{margin:0 0 8px;font-size:20px}
-  p{margin:0 0 18px;color:#94a3b8;font-size:13px}
-  input{width:100%%;padding:12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;margin-bottom:12px}
-  button{width:100%%;padding:12px;border-radius:8px;border:none;background:#0284c7;color:#fff;font-weight:600;cursor:pointer}
-</style>
-</head>
-<body>
-<div class="card">
-  <h2>受保护的代理节点</h2>
-  <p>请输入访问密码（验证通过后 7 天内免验证）</p>
-  %s
-  <form id="af" method="POST" action="/__wp/auth">
-    <input id="p" type="password" name="password" placeholder="输入访问密码" autofocus required>
-    <input id="d" type="hidden" name="digest">
-    <button type="submit">验证并继续</button>
-  </form>
-</div>
-<script>
-document.getElementById('af').addEventListener('submit', async function(e) {
-  if (window.crypto && crypto.subtle) {
-    e.preventDefault();
-    const pwd = document.getElementById('p').value;
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pwd));
-    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-    document.getElementById('d').value = hex;
-    document.getElementById('p').value = '';
-    this.submit();
-  }
-});
-</script>
-</body>
-</html>`, errBanner)
-}
-
 // ======================= 启动入口 =======================
 
 func main() {
@@ -1327,10 +1096,20 @@ func main() {
 		port = "8787"
 	}
 	password := os.Getenv("PASSWORD")
+	assetDir := os.Getenv("ASSET_DIR")
+	if assetDir == "" {
+		assetDir = "."
+	}
 
-	srv := NewProxyServer(password)
+	assets, err := NewAssetLoader(assetDir)
+	if err != nil {
+		log.Fatalf("初始化资源文件失败: %v", err)
+	}
+
+	srv := NewProxyServer(password, assets)
 	addr := ":" + port
-	log.Printf("Cloudflare-Web-Proxy-Pro (Go v2.6) listening on http://localhost%s (password enabled: %v)", addr, password != "")
+	log.Printf("Cloudflare-Web-Proxy-Pro (Go v2.6) listening on http://localhost%s (assets: %s, password enabled: %v)",
+		addr, assetDir, password != "")
 	if err := http.ListenAndServe(addr, srv); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
