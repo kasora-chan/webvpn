@@ -3,51 +3,162 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Web Proxy Pro (Go Edition)</title>
+<meta name="color-scheme" content="light dark">
+<title>Web Proxy Pro</title>
 <style>
+  :root{
+    color-scheme:light dark;
+    --bg:#eef1f4; --surface:#ffffff; --hover:#f4f6fa;
+    --ink:#18212c; --muted:#5d6b7a; --line:#d9dfe6;
+    --accent:#2f5bff; --accent-ink:#ffffff; --accent-hover:#2149e0;
+    --ring:rgba(47,91,255,.22); --glow:rgba(47,91,255,.10);
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0f1520; --surface:#161e2b; --hover:#1b2536;
+      --ink:#e8edf4; --muted:#93a1b3; --line:#263143;
+      --accent:#7b97ff; --accent-ink:#0f1520; --accent-hover:#97aeff;
+      --ring:rgba(123,151,255,.28); --glow:rgba(123,151,255,.12);
+    }
+  }
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
-  .card{width:100%;max-width:560px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:32px;box-shadow:0 20px 40px rgba(0,0,0,.4)}
-  h1{margin:0 0 8px;font-size:24px;font-weight:700}
-  p.sub{margin:0 0 24px;color:#94a3b8;font-size:14px}
-  form{display:flex;gap:10px}
-  input[type=text]{flex:1;padding:12px 16px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:15px;outline:none}
-  input[type=text]:focus{border-color:#38bdf8}
-  button{padding:12px 22px;border-radius:10px;border:none;background:#0284c7;color:#fff;font-weight:600;font-size:15px;cursor:pointer}
-  button:hover{background:#0369a1}
-  .links{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap}
-  .links a{padding:6px 12px;border-radius:8px;background:#334155;color:#e2e8f0;text-decoration:none;font-size:13px}
-  .links a:hover{background:#475569}
-  .resume{margin-top:16px;padding:10px 14px;border-radius:8px;background:rgba(56,189,248,.12);font-size:13px;color:#bae6fd}
-  .resume a{color:#38bdf8;font-weight:600;text-decoration:none}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    padding:32px 20px 72px;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5;
+    background-image:radial-gradient(60% 45% at 50% 0,var(--glow),transparent 70%);
+    background-repeat:no-repeat;
+  }
+  main{width:100%;max-width:620px}
+
+  .brand{display:flex;align-items:center;gap:10px;margin-bottom:40px;font-weight:600;font-size:15px}
+  .brand svg{width:26px;height:26px;color:var(--accent)}
+  .ver{margin-left:2px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12px;font-weight:500}
+
+  h1{margin:0 0 10px;font-size:clamp(28px,5.5vw,40px);line-height:1.2;font-weight:700;letter-spacing:-.01em}
+  .sub{margin:0 0 28px;color:var(--muted);font-size:15px}
+  code{padding:2px 7px;border-radius:6px;background:var(--surface);border:1px solid var(--line);font-family:var(--mono);font-size:13px;color:var(--ink)}
+
+  .bar{
+    display:flex;align-items:center;gap:4px;padding:6px;
+    background:var(--surface);border:1px solid var(--line);border-radius:16px;
+    transition:border-color .15s,box-shadow .15s;
+  }
+  .bar:focus-within{border-color:var(--accent);box-shadow:0 0 0 4px var(--ring)}
+  .bar .globe{flex:none;width:20px;height:20px;margin-left:12px;color:var(--muted)}
+  .bar input{
+    flex:1;min-width:0;padding:13px 10px;border:0;outline:0;background:transparent;
+    color:var(--ink);font:inherit;font-size:16px;
+  }
+  .bar input::placeholder{color:var(--muted);opacity:.8}
+  .bar button{
+    flex:none;padding:12px 22px;border:0;border-radius:11px;background:var(--accent);color:var(--accent-ink);
+    font:inherit;font-size:15px;font-weight:600;cursor:pointer;transition:background .15s;
+  }
+  .bar button:hover{background:var(--accent-hover)}
+  .bar button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+
+  .resume{
+    display:flex;align-items:center;gap:10px;margin-top:14px;padding:12px 16px;
+    background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;
+    color:var(--muted);font-size:14px;text-decoration:none;transition:background .15s;
+  }
+  .resume:hover{background:var(--hover)}
+  .resume:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .resume strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font-weight:600}
+  .resume svg{flex:none;width:16px;height:16px;color:var(--accent)}
+
+  h2{margin:40px 0 12px;font-size:14px;font-weight:600;color:var(--muted)}
+  .sites{margin:0;padding:0;list-style:none;background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .sites li+li{border-top:1px solid var(--line)}
+  .sites a{
+    display:grid;grid-template-columns:36px 1fr auto;align-items:center;gap:14px;
+    padding:12px 16px;color:inherit;text-decoration:none;transition:background .15s;
+  }
+  .sites a:hover{background:var(--hover)}
+  .sites a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .mono{
+    display:grid;place-items:center;width:36px;height:36px;border-radius:10px;
+    background:color-mix(in srgb,var(--c) 16%,transparent);color:var(--c);font-size:13px;font-weight:700;
+  }
+  .name{display:block;font-size:15px;font-weight:600}
+  .desc{display:block;color:var(--muted);font-size:13px}
+  .host{color:var(--muted);font-family:var(--mono);font-size:13px}
+
+  .hint{margin:20px 0 0;color:var(--muted);font-size:13px}
+  kbd{padding:1px 7px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface);font-family:var(--mono);font-size:12px;color:var(--ink)}
+
+  @media (max-width:520px){
+    .brand{margin-bottom:28px}
+    .bar{flex-wrap:wrap}
+    .bar input{flex:1 1 calc(100% - 40px)}
+    .bar button{width:100%}
+    .host{display:none}
+    .sites a{grid-template-columns:36px 1fr}
+  }
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
-<div class="card">
-  <h1>Web Proxy Pro <span style="font-size:13px;color:#38bdf8;font-weight:500">v2.6 Go</span></h1>
-  <p class="sub">输入任意网址或直接使用 <code>/https://目标域名/</code> 访问</p>
-  <form id="f">
-    <input id="u" type="text" placeholder="例如 https://www.wikipedia.org 或 github.com" autofocus required>
-    <button type="submit">立即访问</button>
-  </form>
-  {{if .LastTarget}}
-  <div class="resume">上次访问：<a href="/{{.LastTargetClean}}/">继续访问 {{.LastTarget}} →</a></div>
-  {{end}}
-  <div class="links">
-    <a href="/https://www.wikipedia.org/">Wikipedia</a>
-    <a href="/https://github.com/">GitHub</a>
-    <a href="/https://www.google.com/">Google</a>
-    <a href="/https://duckduckgo.com/">DuckDuckGo</a>
-    <a href="/https://news.ycombinator.com/">Hacker News</a>
+<main>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="16" cy="16" r="12"/>
+      <path d="M4 16h24M16 4c3.5 3.4 5.4 7.4 5.4 12S19.5 24.6 16 28M16 4c-3.5 3.4-5.4 7.4-5.4 12S12.5 24.6 16 28"/>
+    </svg>
+    <span>Web Proxy Pro</span>
+    <span class="ver">v2.6 Go</span>
   </div>
-</div>
+
+  <h1>输入网址，直接访问</h1>
+  <p class="sub">支持任意网站。也可以直接在地址后拼接目标站点：<code>/https://目标域名/</code></p>
+
+  <form id="f" autocomplete="off">
+    <div class="bar">
+      <svg class="globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z"/>
+      </svg>
+      <input id="u" type="text" inputmode="url" autocapitalize="off" spellcheck="false" aria-label="目标网址" placeholder="例如 https://www.wikipedia.org 或 github.com" autofocus required>
+      <button type="submit">立即访问</button>
+    </div>
+  </form>
+
+  {{if .LastTarget}}
+  <a class="resume" href="/{{.LastTargetClean}}/">
+    <span>继续上次访问</span>
+    <strong>{{.LastTarget}}</strong>
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+  </a>
+  {{end}}
+
+  <h2>常用站点</h2>
+  <ul class="sites">
+    <li><a href="/https://www.wikipedia.org/"><span class="mono" style="--c:#5b6b82">W</span><span><span class="name">Wikipedia</span><span class="desc">在线百科全书</span></span><span class="host">wikipedia.org</span></a></li>
+    <li><a href="/https://github.com/"><span class="mono" style="--c:#8250df">GH</span><span><span class="name">GitHub</span><span class="desc">代码托管与协作</span></span><span class="host">github.com</span></a></li>
+    <li><a href="/https://www.google.com/"><span class="mono" style="--c:#2f7cf6">G</span><span><span class="name">Google</span><span class="desc">搜索引擎</span></span><span class="host">google.com</span></a></li>
+    <li><a href="/https://duckduckgo.com/"><span class="mono" style="--c:#e8590c">DD</span><span><span class="name">DuckDuckGo</span><span class="desc">注重隐私的搜索</span></span><span class="host">duckduckgo.com</span></a></li>
+    <li><a href="/https://news.ycombinator.com/"><span class="mono" style="--c:#f08c00">HN</span><span><span class="name">Hacker News</span><span class="desc">技术与创业资讯</span></span><span class="host">news.ycombinator.com</span></a></li>
+  </ul>
+
+  <p class="hint">按 <kbd>/</kbd> 快速回到地址栏</p>
+</main>
+
 <script>
+var input = document.getElementById('u');
 document.getElementById('f').addEventListener('submit', function(e) {
   e.preventDefault();
-  var v = document.getElementById('u').value.trim();
+  var v = input.value.trim();
   if (!v) return;
   if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
   location.href = '/' + v;
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key === '/' && document.activeElement !== input && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    input.focus();
+  }
 });
 </script>
 </body>

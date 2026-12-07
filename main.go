@@ -1108,7 +1108,7 @@ func main() {
 
 	srv := NewProxyServer(password, assets)
 	addr := ":" + port
-	log.Printf("Cloudflare-Web-Proxy-Pro (Go v2.6) listening on http://localhost%s (assets: %s, password enabled: %v)",
+	log.Printf("Webvpn (Go v2.6) listening on http://localhost%s (assets: %s, password enabled: %v)",
 		addr, assetDir, password != "")
 	if err := http.ListenAndServe(addr, srv); err != nil {
 		log.Fatalf("server error: %v", err)
