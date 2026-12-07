@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -23,10 +24,11 @@ import (
 )
 
 const (
-	HookVersion       = "2.6"
+	HookVersion       = "2.8"
 	MaxHTMLRewriteLen = 2 * 1024 * 1024 // 2MB: HTML 缓冲重写上限，超出则流式透传
 	MaxAssetRewrite   = 4 * 1024 * 1024 // 4MB: CSS/JS 缓冲重写上限
 	BrowserCacheCC    = "public, max-age=600, stale-while-revalidate=604800"
+	StaticCacheTTL    = 4 * time.Hour
 	CookiePrefix      = "__wp_c_"
 )
 
@@ -165,7 +167,7 @@ func (c *edgeCache) Get(key string) (*cacheEntry, bool) {
 }
 
 func (c *edgeCache) Set(key string, status int, h http.Header, body []byte, ttl time.Duration) {
-	if len(body) > MaxAssetRewrite || ttl <= 0 {
+	if status != http.StatusOK || len(body) > MaxAssetRewrite || ttl <= 0 {
 		return
 	}
 	clonedHeader := make(http.Header, len(h))
@@ -202,13 +204,17 @@ var (
 	reSrcsetAttr     = regexp.MustCompile(`(?i)\bsrcset\s*=\s*("([^"]*)"|'([^']*)')`)
 	reMetaRefresh    = regexp.MustCompile(`(?i)(<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["']\s*\d+\s*;\s*url=)([^"'>]+)(["'])`)
 	reHeadTag        = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
+	reHTMLScript     = regexp.MustCompile(`(?is)(<script[\t\n\f\r ](?:[^>"']|"[^"]*"|'[^']*')*>)(.*?)(</script\s*>)`)
+	reImportMapType  = regexp.MustCompile(`(?i)^<script(?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*?\s+type\s*=\s*(?:"importmap"|'importmap'|importmap)(?:\s|>)`)
 
 	reCSSUrl    = regexp.MustCompile(`(?i)url\(\s*(['"]?)([^'")]+)(['"]?)\s*\)`)
 	reCSSImport = regexp.MustCompile(`(?i)@import\s+(['"])([^'"]+)(['"])`)
 
-	reWinDocLoc = regexp.MustCompile(`\b(window|document|self|globalThis)\.location\b`)
-	reBareLoc   = regexp.MustCompile(`(^|[^\w$.])location\.(href|replace|assign|reload|origin|protocol|host|hostname|port|pathname|search|hash)\b`)
-	reAssignLoc = regexp.MustCompile(`(^|[^\w$.])location(\s*=\s*[^=])`)
+	reWinDocLoc       = regexp.MustCompile(`\b(window|document|self|globalThis)\.location\b`)
+	reBareLoc         = regexp.MustCompile(`(^|[^\w$.])location\.(href|replace|assign|reload|origin|protocol|host|hostname|port|pathname|search|hash)\b`)
+	reAssignLoc       = regexp.MustCompile(`(^|[^\w$.])location(\s*=\s*[^=])`)
+	reTanStackPath    = regexp.MustCompile(`\.parseLocation\?\?\(\(\)=>[\w$]+\(\x60\$\{([\w$]+)\.location\.pathname\}\$\{([\w$]+)\.location\.search\}\$\{([\w$]+)\.location\.hash`)
+	reReactRouterPath = regexp.MustCompile(`(\.state\?\.masked,\{pathname:[\w$]+,search:[\w$]+,hash:[\w$]+\}=[\w$]+\|\|)([\w$]+)\.location\b`)
 )
 
 // ======================= 主服务与配置 =======================
@@ -483,9 +489,10 @@ func isLikelyDomain(seg string) bool {
 func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, targetURL *url.URL) {
 	proxyOrigin := getProxyOrigin(r)
 	isStaticSub := isStaticSubresource(r, targetURL)
+	useStaticCache := isStaticSub && r.Method == http.MethodGet && r.Header.Get("Range") == ""
 	cacheKey := r.Method + ":" + targetURL.String()
 
-	if isStaticSub && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if useStaticCache {
 		if entry, ok := defaultCache.Get(cacheKey); ok {
 			for k, vals := range entry.headers {
 				for _, v := range vals {
@@ -507,7 +514,16 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
+	// NewRequest cannot infer the size of an incoming streaming body.
+	outReq.ContentLength = r.ContentLength
 	copyRequestHeaders(r, outReq, targetURL, proxyOrigin)
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	ext := strings.ToLower(path.Ext(targetURL.Path))
+	if useStaticCache && (dest == "script" || dest == "style" || ext == ".js" || ext == ".mjs" || ext == ".css") {
+		// Upstream validators describe the original resource, while the proxy changes its bytes.
+		outReq.Header.Del("If-None-Match")
+		outReq.Header.Del("If-Modified-Since")
+	}
 	restoreUpstreamCookies(r, outReq, targetURL)
 	outReq.Header.Set("Accept-Encoding", "gzip")
 
@@ -520,6 +536,7 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 
 	outHeader := make(http.Header)
 	copyAndSanitizeResponseHeaders(resp.Header, outHeader, targetURL, proxyOrigin)
+	cacheResponse := useStaticCache && resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Range") == ""
 
 	if !isStaticSub {
 		rewriteSetCookies(resp.Header.Values("Set-Cookie"), outHeader, targetURL, r.TLS != nil)
@@ -535,8 +552,9 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	needsCSSRewrite := strings.Contains(contentType, "text/css")
 	needsJSRewrite := strings.Contains(contentType, "javascript") || strings.Contains(contentType, "ecmascript")
 
-	if !needsHTMLRewrite && !needsCSSRewrite && !needsJSRewrite {
-		if isStaticSub {
+	if resp.StatusCode == http.StatusNotModified || resp.StatusCode == http.StatusPartialContent ||
+		(!needsHTMLRewrite && !needsCSSRewrite && !needsJSRewrite) {
+		if cacheResponse {
 			outHeader.Set("Cache-Control", BrowserCacheCC)
 			outHeader.Set("X-Cache", "MISS")
 		}
@@ -546,10 +564,10 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 			}
 		}
 
-		if isStaticSub && r.Method == http.MethodGet && resp.ContentLength < MaxAssetRewrite {
+		if cacheResponse && resp.ContentLength < MaxAssetRewrite {
 			bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, MaxAssetRewrite+1))
 			if err == nil && len(bodyBytes) <= MaxAssetRewrite {
-				defaultCache.Set(cacheKey, resp.StatusCode, outHeader, bodyBytes, selectEdgeTTL(resp.StatusCode))
+				defaultCache.Set(cacheKey, resp.StatusCode, outHeader, bodyBytes, StaticCacheTTL)
 				w.WriteHeader(resp.StatusCode)
 				_, _ = w.Write(bodyBytes)
 				return
@@ -601,6 +619,8 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	}
 	outHeader.Del("Content-Encoding")
 	outHeader.Del("Content-Length")
+	outHeader.Del("ETag")
+	outHeader.Del("Last-Modified")
 
 	var rewritten []byte
 	switch {
@@ -610,15 +630,17 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	case needsCSSRewrite:
 		rewritten = []byte(rewriteCSS(string(plainBytes), targetURL, proxyOrigin))
 	case needsJSRewrite:
-		rewritten = []byte(rewriteLocationSource(string(plainBytes)))
+		source := rewriteLocationSource(string(plainBytes))
+		if targetURL.Hostname() == "github.githubassets.com" {
+			source = rewriteGitHubRouterLocation(source)
+		}
+		rewritten = []byte(source)
 	}
 
-	if isStaticSub {
+	if cacheResponse && !needsHTMLRewrite {
 		outHeader.Set("Cache-Control", BrowserCacheCC)
 		outHeader.Set("X-Cache", "MISS")
-		if r.Method == http.MethodGet {
-			defaultCache.Set(cacheKey, resp.StatusCode, outHeader, rewritten, selectEdgeTTL(resp.StatusCode))
-		}
+		defaultCache.Set(cacheKey, resp.StatusCode, outHeader, rewritten, StaticCacheTTL)
 	}
 
 	for k, vals := range outHeader {
@@ -663,6 +685,32 @@ func toProxiedURL(rawRef string, base *url.URL, proxyOrigin string) string {
 	return "/" + resolved.String()
 }
 
+// URL tokens may contain commas (for example data URLs). Only trailing commas
+// or a comma after a descriptor end a candidate.
+func rewriteSrcset(value string, base *url.URL, proxyOrigin string) string {
+	const whitespace = " \t\n\r\f"
+	var candidates []string
+	for {
+		value = strings.TrimLeft(value, whitespace+",")
+		if value == "" {
+			break
+		}
+		end := strings.IndexAny(value, whitespace)
+		if end < 0 {
+			end = len(value)
+		}
+		token := value[:end]
+		value = value[end:]
+		ref := strings.TrimRight(token, ",")
+		var descriptor string
+		if ref == token {
+			descriptor, value, _ = strings.Cut(value, ",")
+		}
+		candidates = append(candidates, toProxiedURL(ref, base, proxyOrigin)+descriptor)
+	}
+	return strings.Join(candidates, ", ")
+}
+
 func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string {
 	htmlStr = reStripCSPMeta.ReplaceAllString(htmlStr, "")
 	htmlStr = reStripIntegrity.ReplaceAllString(htmlStr, "")
@@ -683,7 +731,7 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 
 	htmlStr = reSrcsetAttr.ReplaceAllStringFunc(htmlStr, func(m string) string {
 		sub := reSrcsetAttr.FindStringSubmatch(m)
-		if len(sub) < 5 {
+		if len(sub) < 4 {
 			return m
 		}
 		quote := string(sub[1][0])
@@ -691,18 +739,7 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 		if val == "" {
 			val = sub[3]
 		}
-		parts := strings.Split(val, ",")
-		var outParts []string
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			fields := strings.Fields(p)
-			fields[0] = toProxiedURL(fields[0], targetURL, proxyOrigin)
-			outParts = append(outParts, strings.Join(fields, " "))
-		}
-		return fmt.Sprintf(`srcset=%s%s%s`, quote, strings.Join(outParts, ", "), quote)
+		return fmt.Sprintf(`srcset=%s%s%s`, quote, rewriteSrcset(val, targetURL, proxyOrigin), quote)
 	})
 
 	htmlStr = reMetaRefresh.ReplaceAllStringFunc(htmlStr, func(m string) string {
@@ -715,6 +752,13 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 
 	htmlStr = rewriteCSS(htmlStr, targetURL, proxyOrigin)
 	htmlStr = rewriteLocationSource(htmlStr)
+	htmlStr = reHTMLScript.ReplaceAllStringFunc(htmlStr, func(script string) string {
+		parts := reHTMLScript.FindStringSubmatch(script)
+		if !reImportMapType.MatchString(parts[1]) {
+			return script
+		}
+		return parts[1] + rewriteImportMap(parts[2], targetURL, proxyOrigin) + parts[3]
+	})
 
 	hookTag := fmt.Sprintf(`<script src="/__wp/hook.js?v=%s" data-target="%s"></script>`,
 		HookVersion, template.HTMLEscapeString(targetURL.String()))
@@ -724,6 +768,55 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 		htmlStr = hookTag + htmlStr
 	}
 	return htmlStr
+}
+
+func rewriteImportMap(source string, targetURL *url.URL, proxyOrigin string) string {
+	var importMap map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(source), &importMap); err != nil || importMap == nil {
+		return source
+	}
+
+	rewriteSpecifier := func(specifier string) string {
+		lower := strings.ToLower(specifier)
+		if strings.HasPrefix(specifier, "/") || strings.HasPrefix(specifier, "./") ||
+			strings.HasPrefix(specifier, "../") || strings.HasPrefix(lower, "https:") ||
+			strings.HasPrefix(lower, "http:") {
+			return toProxiedURL(specifier, targetURL, proxyOrigin)
+		}
+		return specifier
+	}
+	rewriteSpecifiers := func(entries json.RawMessage) json.RawMessage {
+		var mappings map[string]json.RawMessage
+		if err := json.Unmarshal(entries, &mappings); err != nil || mappings == nil {
+			return entries
+		}
+		rewritten := make(map[string]json.RawMessage, len(mappings))
+		for specifier, value := range mappings {
+			var address string
+			if json.Unmarshal(value, &address) == nil {
+				if proxied := rewriteSpecifier(address); proxied != address {
+					value, _ = json.Marshal(proxied)
+				}
+			}
+			rewritten[rewriteSpecifier(specifier)] = value
+		}
+		result, _ := json.Marshal(rewritten)
+		return result
+	}
+
+	if imports, ok := importMap["imports"]; ok {
+		importMap["imports"] = rewriteSpecifiers(imports)
+	}
+	var scopes map[string]json.RawMessage
+	if json.Unmarshal(importMap["scopes"], &scopes) == nil && scopes != nil {
+		rewritten := make(map[string]json.RawMessage, len(scopes))
+		for scope, entries := range scopes {
+			rewritten[toProxiedURL(scope, targetURL, proxyOrigin)] = rewriteSpecifiers(entries)
+		}
+		importMap["scopes"], _ = json.Marshal(rewritten)
+	}
+	result, _ := json.Marshal(importMap)
+	return string(result)
 }
 
 func rewriteCSS(cssStr string, targetURL *url.URL, proxyOrigin string) string {
@@ -749,6 +842,20 @@ func rewriteLocationSource(src string) string {
 	src = reBareLoc.ReplaceAllString(src, "${1}__wpLocation.$2")
 	src = reAssignLoc.ReplaceAllString(src, "${1}__wpLocation$2")
 	return src
+}
+
+// GitHub's bundled routers can read location through a local window reference.
+func rewriteGitHubRouterLocation(source string) string {
+	source = reTanStackPath.ReplaceAllStringFunc(source, func(match string) string {
+		refs := reTanStackPath.FindStringSubmatch(match)
+		window := refs[1]
+		if window != refs[2] || window != refs[3] {
+			return match
+		}
+		location := "(" + window + ".__wpLocation??" + window + ".location)"
+		return strings.ReplaceAll(match, window+".location", location)
+	})
+	return reReactRouterPath.ReplaceAllString(source, "${1}(${2}.__wpLocation??${2}.location)")
 }
 
 // ======================= 请求头保真与 Cookie 父域链 (v2.1) =======================
@@ -1067,17 +1174,6 @@ func isStaticSubresource(r *http.Request, u *url.URL) bool {
 		return false
 	}
 	return reStaticExt.MatchString(path.Base(u.Path))
-}
-
-func selectEdgeTTL(status int) time.Duration {
-	switch {
-	case status >= 200 && status < 300:
-		return 4 * time.Hour
-	case status >= 300 && status < 400:
-		return 1 * time.Hour
-	default:
-		return 60 * time.Second
-	}
 }
 
 func getProxyOrigin(r *http.Request) string {

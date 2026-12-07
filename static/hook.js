@@ -42,6 +42,11 @@
       const currentReal = new URL(unwrapURL(location.href));
       const resolved = new URL(t, currentReal);
       if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+        // Some loaders prepend the upstream origin to a path already rewritten by the proxy.
+        if (resolved.origin === currentReal.origin &&
+            resolved.pathname.startsWith('/' + currentReal.origin + '/')) {
+          return proxyOrigin + resolved.pathname + resolved.search + resolved.hash;
+        }
         return proxyOrigin + '/' + resolved.href;
       }
       if (resolved.protocol === 'ws:' || resolved.protocol === 'wss:') {
@@ -162,11 +167,51 @@
 
   // 5. setAttribute & MutationObserver 动态重写 + script 失败去 integrity 重试 (v2.6)
   const urlAttrs = new Set(['href', 'src', 'action', 'formaction', 'poster', 'data']);
+  const candidateAttrs = new Set(['srcset', 'imagesrcset']);
+  function rewriteCandidates(value) {
+    const candidates = [];
+    const tokens = /[^,\t\n\f\r ]+[^\t\n\f\r ]*/g;
+    let match;
+    while ((match = tokens.exec(value))) {
+      const token = match[0];
+      const url = token.replace(/,+$/, '');
+      let descriptor = '';
+      if (url === token) {
+        const comma = value.indexOf(',', tokens.lastIndex);
+        const end = comma < 0 ? value.length : comma;
+        descriptor = value.slice(tokens.lastIndex, end);
+        tokens.lastIndex = end;
+      }
+      candidates.push(wrapURL(url) + descriptor);
+    }
+    return candidates.join(', ');
+  }
+  function rewriteAttribute(name, value) {
+    return candidateAttrs.has(name) ? rewriteCandidates(value) : wrapURL(value);
+  }
+  for (const [proto, names] of [
+    [HTMLImageElement.prototype, ['src', 'srcset']],
+    [HTMLSourceElement.prototype, ['src', 'srcset']],
+    [HTMLScriptElement.prototype, ['src']],
+    [HTMLIFrameElement.prototype, ['src']],
+    [HTMLLinkElement.prototype, ['href', 'imageSrcset']],
+    [HTMLMediaElement.prototype, ['src']],
+    [HTMLVideoElement.prototype, ['poster']],
+  ]) {
+    for (const name of names) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+      if (!descriptor?.set || !descriptor.configurable) continue;
+      Object.defineProperty(proto, name, {
+        ...descriptor,
+        set(value) { descriptor.set.call(this, rewriteAttribute(name.toLowerCase(), String(value))); }
+      });
+    }
+  }
   const origSetAttr = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function(name, val) {
     const ln = String(name).toLowerCase();
     if (ln === 'integrity' || ln === 'crossorigin' || ln === 'nonce') return;
-    if (urlAttrs.has(ln)) val = wrapURL(String(val));
+    if (urlAttrs.has(ln) || candidateAttrs.has(ln)) val = rewriteAttribute(ln, String(val));
     return origSetAttr.call(this, name, val);
   };
 
@@ -176,10 +221,10 @@
     for (const el of nodes) {
       if (el.hasAttribute('integrity')) el.removeAttribute('integrity');
       if (el.hasAttribute('crossorigin')) el.removeAttribute('crossorigin');
-      for (const attr of urlAttrs) {
+      for (const attr of [...urlAttrs, ...candidateAttrs]) {
         if (el.hasAttribute(attr)) {
           const v = el.getAttribute(attr);
-          const w = wrapURL(v);
+          const w = rewriteAttribute(attr, v);
           if (w !== v) origSetAttr.call(el, attr, w);
         }
       }
