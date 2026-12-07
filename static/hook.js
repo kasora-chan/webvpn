@@ -110,18 +110,54 @@
   });
 
   // 3. fetch / XHR / open / sendBeacon / EventSource / WebSocket 劫持
-  const origFetch = window.fetch;
-  if (origFetch) {
-    window.fetch = function(input, init) {
-      if (typeof input === 'string') {
-        input = wrapURL(input);
-      } else if (input instanceof URL) {
-        input = wrapURL(input.href);
-      } else if (input && typeof input.url === 'string') {
+  function proxiedFetch(fetch) {
+    return function(input, init) {
+      if (input && typeof input.url === 'string') {
         input = new Request(wrapURL(input.url), input);
+      } else {
+        input = wrapURL(String(input));
       }
-      return origFetch.call(this, input, init);
+      return fetch.call(this, input, init);
     };
+  }
+  if (window.fetch) window.fetch = proxiedFetch(window.fetch);
+
+  // Empty same-origin frames inherit the document URL, but have a fresh fetch function.
+  const frameWindow = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+  const wrappedFrameFetch = new WeakSet();
+  if (frameWindow?.configurable && frameWindow.get) {
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      ...frameWindow,
+      get() {
+        const child = frameWindow.get.call(this);
+        try {
+          if (child?.location.href === 'about:blank' && child.fetch && !wrappedFrameFetch.has(child.fetch)) {
+            const fetch = proxiedFetch(child.fetch);
+            wrappedFrameFetch.add(fetch);
+            child.fetch = fetch;
+          }
+        } catch (e) {
+          // Cross-origin frames control their own network APIs.
+        }
+        return child;
+      }
+    });
+  }
+
+  if (window.FontFace) {
+    window.FontFace = new Proxy(window.FontFace, {
+      construct(target, args, newTarget) {
+        if (typeof args[1] === 'string') {
+          args[1] = args[1].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"]+))\s*\)/gi,
+            (match, doubleQuoted, singleQuoted, unquoted) => {
+              const url = doubleQuoted ?? singleQuoted ?? unquoted.trim();
+              const wrapped = wrapURL(url);
+              return wrapped === url ? match : 'url("' + wrapped.replace(/"/g, '%22') + '")';
+            });
+        }
+        return Reflect.construct(target, args, newTarget);
+      }
+    });
   }
 
   const origXHROpen = XMLHttpRequest.prototype.open;

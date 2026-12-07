@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	HookVersion       = "2.8"
+	HookVersion       = "2.9"
 	MaxHTMLRewriteLen = 2 * 1024 * 1024 // 2MB: HTML 缓冲重写上限，超出则流式透传
 	MaxAssetRewrite   = 4 * 1024 * 1024 // 4MB: CSS/JS 缓冲重写上限
 	BrowserCacheCC    = "public, max-age=600, stale-while-revalidate=604800"
@@ -204,15 +204,18 @@ var (
 	reSrcsetAttr     = regexp.MustCompile(`(?i)\bsrcset\s*=\s*("([^"]*)"|'([^']*)')`)
 	reMetaRefresh    = regexp.MustCompile(`(?i)(<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["']\s*\d+\s*;\s*url=)([^"'>]+)(["'])`)
 	reHeadTag        = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
-	reHTMLScript     = regexp.MustCompile(`(?is)(<script[\t\n\f\r ](?:[^>"']|"[^"]*"|'[^']*')*>)(.*?)(</script\s*>)`)
+	reHTMLScript     = regexp.MustCompile(`(?is)(<script(?:[\t\n\f\r ](?:[^>"']|"[^"]*"|'[^']*')*)?>)(.*?)(</script\s*>)`)
 	reImportMapType  = regexp.MustCompile(`(?i)^<script(?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*?\s+type\s*=\s*(?:"importmap"|'importmap'|importmap)(?:\s|>)`)
 
 	reCSSUrl    = regexp.MustCompile(`(?i)url\(\s*(['"]?)([^'")]+)(['"]?)\s*\)`)
 	reCSSImport = regexp.MustCompile(`(?i)@import\s+(['"])([^'"]+)(['"])`)
 
-	reWinDocLoc       = regexp.MustCompile(`\b(window|document|self|globalThis)\.location\b`)
-	reBareLoc         = regexp.MustCompile(`(^|[^\w$.])location\.(href|replace|assign|reload|origin|protocol|host|hostname|port|pathname|search|hash)\b`)
-	reAssignLoc       = regexp.MustCompile(`(^|[^\w$.])location(\s*=\s*[^=])`)
+	reWinDocLoc = regexp.MustCompile(`\b(window|document|self|globalThis)\.location\b`)
+	reBareLoc   = regexp.MustCompile(`(^|[^\w$.])location\.(href|replace|assign|reload|origin|protocol|host|hostname|port|pathname|search|hash)\b`)
+	reAssignLoc = regexp.MustCompile(`(^|[^\w$.])location(\s*=\s*[^=])`)
+	// Google Search saves the navigation object in a local before calling replace().
+	reSearchLocationAlias = regexp.MustCompile(`([a-zA-Z_$][\w$]*)(\s*=\s*)location(\s*;)`)
+
 	reTanStackPath    = regexp.MustCompile(`\.parseLocation\?\?\(\(\)=>[\w$]+\(\x60\$\{([\w$]+)\.location\.pathname\}\$\{([\w$]+)\.location\.search\}\$\{([\w$]+)\.location\.hash`)
 	reReactRouterPath = regexp.MustCompile(`(\.state\?\.masked,\{pathname:[\w$]+,search:[\w$]+,hash:[\w$]+\}=[\w$]+\|\|)([\w$]+)\.location\b`)
 )
@@ -752,8 +755,20 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 
 	htmlStr = rewriteCSS(htmlStr, targetURL, proxyOrigin)
 	htmlStr = rewriteLocationSource(htmlStr)
+	googleSearch := (targetURL.Hostname() == "google.com" || strings.HasSuffix(targetURL.Hostname(), ".google.com")) && targetURL.Path == "/search"
 	htmlStr = reHTMLScript.ReplaceAllStringFunc(htmlStr, func(script string) string {
 		parts := reHTMLScript.FindStringSubmatch(script)
+		if googleSearch && strings.EqualFold(parts[1], "<script>") {
+			body := parts[2]
+			body = reSearchLocationAlias.ReplaceAllStringFunc(body, func(assignment string) string {
+				match := reSearchLocationAlias.FindStringSubmatch(assignment)
+				if strings.Contains(body, match[1]+".replace(") {
+					return match[1] + match[2] + "window.__wpLocation" + match[3]
+				}
+				return assignment
+			})
+			return parts[1] + body + parts[3]
+		}
 		if !reImportMapType.MatchString(parts[1]) {
 			return script
 		}

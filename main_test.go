@@ -189,3 +189,17 @@ func TestForwardLoginBodyLength(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	proxy.ServeHTTP(httptest.NewRecorder(), req)
 }
+
+func TestGoogleSearchLocationAlias(t *testing.T) {
+	const html = `<head></head><script nonce="abc">function go(url){var nav;nav=location;nav.replace(url)}</script><script type="application/json">{"example":"nav=location;nav.replace(url)"}</script>`
+	for _, host := range []string{"www.google.com", "example.org"} {
+		target := &url.URL{Scheme: "https", Host: host, Path: "/search"}
+		got := rewriteHTML(html, target, "http://proxy.example")
+		if rewritten := strings.Contains(got, "nav=window.__wpLocation;nav.replace(url)"); rewritten != (host == "www.google.com") {
+			t.Errorf("unexpected navigation rewrite on %s", host)
+		}
+		if !strings.Contains(got, `{"example":"nav=location;nav.replace(url)"}`) {
+			t.Error("embedded JSON changed")
+		}
+	}
+}
