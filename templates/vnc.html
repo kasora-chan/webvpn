@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VNC 远程桌面 - WebVPN Pro</title>
+<style>
+  :root{
+    --bg:#0b111b; --panel:#131c2b; --line:#243146; --ink:#e6edf7; --muted:#8fa1b9;
+    --accent:#4c7dff; --accent-hover:#648eff; --ok:#10b981; --danger:#ef4444;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);overflow:hidden}
+  body{display:flex;flex-direction:column}
+
+  .topbar{
+    height:48px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line);
+  }
+  .top-left,.top-right{display:flex;align-items:center;gap:10px;min-width:0}
+  .back-btn{
+    padding:5px 10px;border:1px solid var(--line);border-radius:8px;color:var(--muted);
+    text-decoration:none;font-size:13px;white-space:nowrap;
+  }
+  .back-btn:hover{color:var(--ink);border-color:var(--accent)}
+  .proto-badge{
+    padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;font-family:var(--mono);
+    background:rgba(245,158,11,.16);color:#fcd34d;
+  }
+  .target-label{font-family:var(--mono);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pill{padding:2px 9px;border-radius:999px;font-size:12px;background:rgba(143,161,185,.14);color:var(--muted)}
+  .pill.ok{background:rgba(16,185,129,.16);color:#6ee7b7}
+  .pill.err{background:rgba(239,68,68,.18);color:#fca5a5}
+  .btn{
+    padding:6px 11px;border:1px solid var(--line);border-radius:8px;background:#1a2538;
+    color:var(--ink);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;
+  }
+  .btn:hover{border-color:var(--accent)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+
+  .stage{flex:1;min-height:0;position:relative;background:#070b12;display:flex;align-items:center;justify-content:center}
+  #vncScreen{width:100%;height:100%;overflow:auto}
+
+  .modal-backdrop{
+    display:none;position:fixed;inset:0;z-index:100;background:rgba(7,11,18,.72);backdrop-filter:blur(4px);
+    align-items:center;justify-content:center;padding:16px;
+  }
+  .modal-backdrop.open{display:flex}
+  .modal{
+    width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);
+    border-radius:16px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.5);
+  }
+  .modal h2{margin:0 0 6px;font-size:18px}
+  .modal p{margin:0 0 14px;color:var(--muted);font-size:13px}
+  .field{margin-bottom:11px}
+  .field label{display:block;margin-bottom:4px;font-size:12px;color:var(--muted)}
+  .field input,.field textarea{
+    width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;
+    background:var(--bg);color:var(--ink);font:inherit;font-size:13.5px;outline:0;
+  }
+  .field input:focus,.field textarea:focus{border-color:var(--accent)}
+  .grid-2{display:grid;grid-template-columns:1fr 100px;gap:10px}
+  .err-box{
+    display:none;margin-bottom:11px;padding:8px 11px;border-radius:8px;
+    background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#fecaca;font-size:12.5px;
+  }
+  .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="top-left">
+      <a class="back-btn" href="/">← 返回主页</a>
+      <span class="proto-badge">VNC</span>
+      <span class="target-label" id="targetLabel">未连接</span>
+    </div>
+    <div class="top-right">
+      <span class="pill" id="statusPill">待连接</span>
+      <button class="btn" id="btnScale" type="button">缩放: 适配</button>
+      <button class="btn" id="btnCAD" type="button">Ctrl+Alt+Del</button>
+      <button class="btn" id="btnClip" type="button">剪贴板</button>
+      <button class="btn" id="btnFullscreen" type="button">全屏</button>
+      <button class="btn" id="btnConnect" type="button">连接配置</button>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div id="vncScreen"></div>
+  </div>
+
+  <div class="modal-backdrop" id="vncModal">
+    <div class="modal">
+      <h2>连接 VNC 远程桌面 (noVNC)</h2>
+      <p>输入 VNC 服务器地址和端口，建立 WebSocket 隧道连接。</p>
+      <div class="err-box" id="errBox"></div>
+      <form id="vncForm">
+        <div class="grid-2">
+          <div class="field">
+            <label for="vHost">主机地址</label>
+            <input id="vHost" type="text" placeholder="10.0.0.8" required>
+          </div>
+          <div class="field">
+            <label for="vPort">端口</label>
+            <input id="vPort" type="number" min="1" max="65535" value="5900" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="vPass">VNC 密码 (可选)</label>
+          <input id="vPass" type="password" placeholder="若服务器无密码可留空">
+        </div>
+        <div class="modal-actions">
+          <button class="btn" type="button" id="btnCloseModal">取消</button>
+          <button class="btn primary" type="submit">连接桌面</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="clipModal">
+    <div class="modal">
+      <h2>VNC 剪贴板同步</h2>
+      <p>发送文本到远程桌面剪贴板，或查看远程复制的文本。</p>
+      <div class="field">
+        <textarea id="clipText" rows="5" placeholder="在此输入要发送到远程剪贴板的文本"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" type="button" id="btnCloseClip">关闭</button>
+        <button class="btn primary" type="button" id="btnSendClip">发送到远程</button>
+      </div>
+    </div>
+  </div>
+
+<script type="module">
+  import RFB from '/__wp/static/vendor/novnc/core/rfb.js';
+
+  const screenEl = document.getElementById('vncScreen');
+  const stageEl = document.getElementById('stage');
+  const statusPill = document.getElementById('statusPill');
+  const targetLabel = document.getElementById('targetLabel');
+  const vncModal = document.getElementById('vncModal');
+  const clipModal = document.getElementById('clipModal');
+  const errBox = document.getElementById('errBox');
+  const vHost = document.getElementById('vHost');
+  const vPort = document.getElementById('vPort');
+  const vPass = document.getElementById('vPass');
+  const clipText = document.getElementById('clipText');
+
+  let rfb = null;
+  let scaleViewport = true;
+
+  function setStatus(text, cls) {
+    statusPill.textContent = text;
+    statusPill.className = 'pill' + (cls ? ' ' + cls : '');
+  }
+
+  function showErr(msg) {
+    if (!msg) {
+      errBox.style.display = 'none';
+      errBox.textContent = '';
+      return;
+    }
+    errBox.style.display = 'block';
+    errBox.textContent = msg;
+  }
+
+  function connectVNC(cfg) {
+    if (rfb) {
+      try { rfb.disconnect(); } catch (_) {}
+      rfb = null;
+    }
+    showErr('');
+    screenEl.innerHTML = '';
+    const wsProto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const qs = new URLSearchParams({ host: cfg.host, port: String(cfg.port || 5900) });
+    if (cfg.bookmark) qs.set('bookmark', String(cfg.bookmark));
+
+    const wsURL = wsProto + window.location.host + '/vnc/ws?' + qs.toString();
+    targetLabel.textContent = `vnc://${cfg.host}:${cfg.port || 5900}`;
+    setStatus('连接中...', '');
+    vncModal.classList.remove('open');
+
+    rfb = new RFB(screenEl, wsURL, {
+      credentials: { password: cfg.password || '' }
+    });
+    rfb.scaleViewport = scaleViewport;
+    rfb.resizeSession = true;
+
+    rfb.addEventListener('connect', () => {
+      setStatus('已连接', 'ok');
+      rfb.focus();
+    });
+    rfb.addEventListener('disconnect', (e) => {
+      const clean = e.detail?.clean;
+      setStatus(clean ? '已断开' : '连接异常断开', clean ? '' : 'err');
+      if (!clean) {
+        showErr('VNC 连接断开，请检查目标主机、端口或密码');
+        vncModal.classList.add('open');
+      }
+    });
+    rfb.addEventListener('credentialsrequired', () => {
+      if (cfg.password) {
+        rfb.sendCredentials({ password: cfg.password });
+      } else {
+        setStatus('需要密码', '');
+        showErr('VNC 服务器需要密码认证');
+        vncModal.classList.add('open');
+        vPass.focus();
+      }
+    });
+    rfb.addEventListener('desktopname', (e) => {
+      if (e.detail?.name) {
+        targetLabel.textContent = `${e.detail.name} (${cfg.host}:${cfg.port || 5900})`;
+      }
+    });
+    rfb.addEventListener('clipboard', (e) => {
+      if (e.detail?.text) clipText.value = e.detail.text;
+    });
+  }
+
+  function parseInitialTarget() {
+    const qs = new URLSearchParams(window.location.search);
+    let rest = window.location.pathname.replace(/^\/vnc\/?/, '');
+    rest = decodeURIComponent(rest).replace(/^\/+|\/+$/g, '');
+
+    let host = qs.get('host') || '';
+    let port = qs.get('port') || '5900';
+    if (rest && !host) {
+      if (rest.includes(':')) {
+        const idx = rest.lastIndexOf(':');
+        host = rest.slice(0, idx);
+        if (!qs.get('port')) port = rest.slice(idx + 1) || '5900';
+      } else {
+        host = rest;
+      }
+    }
+    return {
+      host,
+      port: parseInt(port, 10) || 5900,
+      bookmark: parseInt(qs.get('bookmark') || '0', 10) || 0
+    };
+  }
+
+  document.getElementById('btnScale').addEventListener('click', (e) => {
+    scaleViewport = !scaleViewport;
+    if (rfb) rfb.scaleViewport = scaleViewport;
+    e.target.textContent = scaleViewport ? '缩放: 适配' : '缩放: 1:1';
+  });
+  document.getElementById('btnCAD').addEventListener('click', () => {
+    if (rfb) rfb.sendCtrlAltDel();
+  });
+  document.getElementById('btnClip').addEventListener('click', () => clipModal.classList.add('open'));
+  document.getElementById('btnCloseClip').addEventListener('click', () => clipModal.classList.remove('open'));
+  document.getElementById('btnSendClip').addEventListener('click', () => {
+    if (rfb) rfb.clipboardPasteFrom(clipText.value);
+    clipModal.classList.remove('open');
+  });
+  document.getElementById('btnFullscreen').addEventListener('click', () => {
+    if (!document.fullscreenElement) stageEl.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  });
+  document.getElementById('btnConnect').addEventListener('click', () => {
+    showErr('');
+    vncModal.classList.add('open');
+  });
+  document.getElementById('btnCloseModal').addEventListener('click', () => vncModal.classList.remove('open'));
+
+  document.getElementById('vncForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    connectVNC({
+      host: vHost.value.trim(),
+      port: parseInt(vPort.value, 10) || 5900,
+      password: vPass.value
+    });
+  });
+
+  const init = parseInitialTarget();
+  vHost.value = init.host;
+  vPort.value = String(init.port);
+
+  if (init.bookmark > 0) {
+    fetch('/__wp/api/bookmarks/connect?id=' + encodeURIComponent(init.bookmark), { credentials: 'same-origin' })
+      .then(r => r.ok ? r.json() : null)
+      .then(bm => {
+        if (bm && bm.host) {
+          vHost.value = bm.host;
+          vPort.value = String(bm.port || 5900);
+          vPass.value = bm.password || '';
+          connectVNC({
+            host: bm.host,
+            port: bm.port || 5900,
+            password: bm.password || '',
+            bookmark: bm.id
+          });
+        } else {
+          vncModal.classList.add('open');
+        }
+      })
+      .catch(() => vncModal.classList.add('open'));
+  } else if (init.host) {
+    connectVNC({ host: init.host, port: init.port, password: '' });
+  } else {
+    vncModal.classList.add('open');
+  }
+</script>
+</body>
+</html>

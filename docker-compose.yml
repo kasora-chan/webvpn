@@ -1,0 +1,17 @@
+services:
+  webvpn:
+    build: .
+    container_name: webvpn
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:${PORT:-8787}"
+    environment:
+      - PORT=${PORT:-8787}
+      - PASSWORD=${PASSWORD:-webvpn123}
+      - DATA=/app/data
+      - RESOURCE=/app/resource
+    volumes:
+      - webvpn_data:/app/data
+
+volumes:
+  webvpn_data:

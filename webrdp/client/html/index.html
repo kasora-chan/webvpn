@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RDP 远程桌面 - WebVPN</title>
+  <link href="/rdp/css/webrdp.css" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0b111b;
+      --panel: #131c2b;
+      --border: #253247;
+      --text: #e6edf7;
+      --muted: #8ea0b8;
+      --accent: #4c7dff;
+      --accent-hover: #648eff;
+      --danger: #ef4444;
+      --ok: #10b981;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: var(--sans); overflow: hidden;
+    }
+    body { display: flex; flex-direction: column; }
+    .topbar {
+      height: 46px; flex: none; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .back-link {
+      color: var(--muted); text-decoration: none; font-size: 13px; padding: 5px 10px;
+      border: 1px solid var(--border); border-radius: 8px; white-space: nowrap;
+    }
+    .back-link:hover { color: var(--text); border-color: var(--accent); }
+    .proto-badge {
+      padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700;
+      background: rgba(76,125,255,.16); color: #8ab0ff; letter-spacing: .04em;
+    }
+    #rdpTitle {
+      font-family: var(--mono); font-size: 13px; color: var(--text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .status-pill {
+      font-size: 12px; padding: 3px 9px; border-radius: 999px;
+      background: rgba(142,160,184,.14); color: var(--muted);
+    }
+    .status-pill.connected { background: rgba(16,185,129,.16); color: #6ee7b7; }
+    .status-pill.error { background: rgba(239,68,68,.18); color: #fca5a5; }
+    .btn {
+      padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
+      background: #1a2639; color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .stage {
+      position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
+      overflow: auto; background: #070b12;
+    }
+    #myCanvas { display: none; background: #000; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+    .modal-wrap {
+      width: 100%; max-width: 440px; padding: 24px; background: var(--panel);
+      border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.45);
+    }
+    .modal-wrap h1 { margin: 0 0 6px; font-size: 20px; }
+    .modal-wrap p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 110px; gap: 10px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; margin-bottom: 5px; font-size: 12px; color: var(--muted); }
+    .field input, .field select {
+      width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px;
+      background: var(--bg); color: var(--text); font: inherit; font-size: 14px; outline: none;
+    }
+    .field input:focus, .field select:focus { border-color: var(--accent); }
+    .err-box {
+      display: none; margin-bottom: 12px; padding: 9px 12px; border-radius: 9px;
+      background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.4); color: #fecaca; font-size: 13px;
+    }
+    #header { display: none; }
+  </style>
+  <script src="/rdp/socket.io/socket.io.js"></script>
+  <script src="/rdp/js/rle.js"></script>
+  <script type="module" src="/rdp/js/webrdp.js"></script>
+</head>
+<body>
+  <div id="header"></div>
+  <div class="topbar">
+    <div class="topbar-left">
+      <a class="back-link" href="/">← 返回主页</a>
+      <span class="proto-badge">RDP</span>
+      <span id="rdpTitle">未连接</span>
+    </div>
+    <div class="topbar-right">
+      <span id="statusPill" class="status-pill">待连接</span>
+      <button id="btnReconnect" class="btn" type="button">配置 / 重连</button>
+      <button id="btnFullscreen" class="btn" type="button">全屏</button>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div id="main" class="modal-wrap">
+      <h1>连接 RDP 远程桌面</h1>
+      <p>通过 WebRDP 协议网关连接 Windows / xrdp 桌面会话。</p>
+      <div id="errBox" class="err-box"></div>
+      <form id="rdpForm">
+        <div class="grid-2">
+          <div class="field">
+            <label for="fHost">目标主机</label>
+            <input id="fHost" type="text" placeholder="192.168.1.10" required>
+          </div>
+          <div class="field">
+            <label for="fPort">端口</label>
+            <input id="fPort" type="number" min="1" max="65535" value="3389" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="fDomain">域 (可选)</label>
+          <input id="fDomain" type="text" placeholder="例如 CORP">
+        </div>
+        <div class="field">
+          <label for="fUser">用户名</label>
+          <input id="fUser" type="text" placeholder="Administrator" required>
+        </div>
+        <div class="field">
+          <label for="fPass">密码</label>
+          <input id="fPass" type="password" placeholder="输入登录密码">
+        </div>
+        <button class="btn btn-primary" style="width:100%;padding:10px" type="submit">连接桌面</button>
+      </form>
+    </div>
+    <canvas id="myCanvas"></canvas>
+  </div>
+
+  <script type="module">
+    const stage = document.getElementById('stage');
+    const mainBox = document.getElementById('main');
+    const canvas = document.getElementById('myCanvas');
+    const errBox = document.getElementById('errBox');
+    const statusPill = document.getElementById('statusPill');
+    const rdpTitle = document.getElementById('rdpTitle');
+
+    const fHost = document.getElementById('fHost');
+    const fPort = document.getElementById('fPort');
+    const fDomain = document.getElementById('fDomain');
+    const fUser = document.getElementById('fUser');
+    const fPass = document.getElementById('fPass');
+
+    const client = window.WebRDP.createClient(canvas);
+
+    function setStatus(text, cls) {
+      statusPill.textContent = text;
+      statusPill.className = 'status-pill' + (cls ? ' ' + cls : '');
+    }
+
+    function showError(msg) {
+      if (!msg) {
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+        return;
+      }
+      errBox.style.display = 'block';
+      errBox.textContent = msg;
+    }
+
+    function parseTargetFromLocation() {
+      const qs = new URLSearchParams(window.location.search);
+      let path = window.location.pathname;
+      if (path.startsWith('/rdp/host/')) path = path.slice('/rdp/host/'.length);
+      else if (path.startsWith('/rdp/')) path = path.slice('/rdp/'.length);
+      else path = '';
+      path = decodeURIComponent(path).replace(/^\/+|\/+$/g, '');
+
+      let user = qs.get('user') || '';
+      let domain = qs.get('domain') || '';
+      let host = qs.get('host') || '';
+      let port = qs.get('port') || '3389';
+
+      if (path) {
+        let rest = path;
+        if (rest.includes('@')) {
+          const idx = rest.lastIndexOf('@');
+          if (!user) user = rest.slice(0, idx);
+          rest = rest.slice(idx + 1);
+        }
+        if (rest.includes(':')) {
+          const idx = rest.lastIndexOf(':');
+          if (!host) host = rest.slice(0, idx);
+          if (!qs.get('port')) port = rest.slice(idx + 1) || '3389';
+        } else if (!host) {
+          host = rest;
+        }
+      }
+      if (!domain && user.includes('\\')) {
+        const parts = user.split('\\');
+        domain = parts[0];
+        user = parts.slice(1).join('\\');
+      }
+      return { host, port, domain, user, bookmark: qs.get('bookmark') || '' };
+    }
+
+    function startConnect(cfg) {
+      showError('');
+      mainBox.style.display = 'none';
+      canvas.style.display = 'block';
+      canvas.width = Math.max(640, stage.clientWidth || window.innerWidth);
+      canvas.height = Math.max(480, stage.clientHeight || (window.innerHeight - 46));
+      rdpTitle.textContent = `rdp://${cfg.host}:${cfg.port}`;
+      setStatus('连接中...', '');
+
+      client.connect({
+        host: cfg.host,
+        port: parseInt(cfg.port, 10) || 3389,
+        domain: cfg.domain || '',
+        userName: cfg.userName || '',
+        password: cfg.password || '',
+        socketPath: '/rdp/socket.io',
+        onConnect: () => {
+          setStatus('已连接', 'connected');
+        }
+      }, (err) => {
+        canvas.style.display = 'none';
+        mainBox.style.display = 'block';
+        if (err) {
+          setStatus('连接失败', 'error');
+          const msg = err.message || err.code || JSON.stringify(err);
+          showError('RDP 连接失败: ' + msg);
+        } else {
+          setStatus('已断开', '');
+        }
+      });
+    }
+
+    document.getElementById('rdpForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      startConnect({
+        host: fHost.value.trim(),
+        port: fPort.value,
+        domain: fDomain.value.trim(),
+        userName: fUser.value.trim(),
+        password: fPass.value
+      });
+    });
+
+    document.getElementById('btnReconnect').addEventListener('click', () => {
+      client.disconnect();
+      canvas.style.display = 'none';
+      mainBox.style.display = 'block';
+      setStatus('待连接', '');
+    });
+
+    document.getElementById('btnFullscreen').addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        stage.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
+
+    const parsed = parseTargetFromLocation();
+    fHost.value = parsed.host;
+    fPort.value = parsed.port || '3389';
+    fDomain.value = parsed.domain;
+    fUser.value = parsed.user;
+
+    if (parsed.bookmark) {
+      fetch('/__wp/api/bookmarks/connect?id=' + encodeURIComponent(parsed.bookmark), { credentials: 'same-origin' })
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          if (data && data.host) {
+            fHost.value = data.host;
+            fPort.value = String(data.port || 3389);
+            fDomain.value = data.domain || '';
+            fUser.value = data.username || '';
+            fPass.value = data.password || '';
+            startConnect({
+              host: data.host,
+              port: data.port || 3389,
+              domain: data.domain || '',
+              userName: data.username || '',
+              password: data.password || ''
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  </script>
+</body>
+</html>

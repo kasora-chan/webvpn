@@ -4,162 +4,845 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Web Proxy Pro</title>
+<title>WebVPN Pro - 多协议安全网关</title>
 <style>
   :root{
     color-scheme:light dark;
-    --bg:#eef1f4; --surface:#ffffff; --hover:#f4f6fa;
-    --ink:#18212c; --muted:#5d6b7a; --line:#d9dfe6;
-    --accent:#2f5bff; --accent-ink:#ffffff; --accent-hover:#2149e0;
-    --ring:rgba(47,91,255,.22); --glow:rgba(47,91,255,.10);
+    --bg:#eef1f6; --surface:#ffffff; --hover:#f4f7fc; --subbg:#f7f9fc;
+    --ink:#16202c; --muted:#5c6b7e; --line:#dce2ec;
+    --accent:#2f5bff; --accent-ink:#ffffff; --accent-hover:#2048dd;
+    --danger:#d9383a; --ok:#129468; --warn:#d97706;
+    --ring:rgba(47,91,255,.20); --glow:rgba(47,91,255,.11);
     --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif;
     --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   }
   @media (prefers-color-scheme:dark){
     :root{
-      --bg:#0f1520; --surface:#161e2b; --hover:#1b2536;
-      --ink:#e8edf4; --muted:#93a1b3; --line:#263143;
-      --accent:#7b97ff; --accent-ink:#0f1520; --accent-hover:#97aeff;
-      --ring:rgba(123,151,255,.28); --glow:rgba(123,151,255,.12);
+      --bg:#0c121d; --surface:#141d2c; --hover:#1b263a; --subbg:#101724;
+      --ink:#e8eef7; --muted:#92a2b8; --line:#253247;
+      --accent:#6b8cff; --accent-ink:#0b1220; --accent-hover:#87a2ff;
+      --danger:#f87171; --ok:#34d399; --warn:#fbbf24;
+      --ring:rgba(107,140,255,.28); --glow:rgba(107,140,255,.13);
     }
   }
   *{box-sizing:border-box}
-  html{-webkit-text-size-adjust:100%}
   body{
-    margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-    padding:32px 20px 72px;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5;
-    background-image:radial-gradient(60% 45% at 50% 0,var(--glow),transparent 70%);
+    margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5;
+    background-image:radial-gradient(65% 42% at 50% 0,var(--glow),transparent 72%);
     background-repeat:no-repeat;
   }
-  main{width:100%;max-width:620px}
+  main{max-width:960px;margin:0 auto;padding:34px 20px 72px}
 
-  .brand{display:flex;align-items:center;gap:10px;margin-bottom:40px;font-weight:600;font-size:15px}
-  .brand svg{width:26px;height:26px;color:var(--accent)}
-  .ver{margin-left:2px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12px;font-weight:500}
+  .hero{margin-bottom:28px}
+  h1{margin:0 0 8px;font-size:clamp(26px,4vw,36px);line-height:1.2;font-weight:750;letter-spacing:-.015em}
+  .sub{margin:0;color:var(--muted);font-size:14.5px}
+  code{padding:2px 6px;border-radius:6px;background:var(--surface);border:1px solid var(--line);font-family:var(--mono);font-size:12.5px}
 
-  h1{margin:0 0 10px;font-size:clamp(28px,5.5vw,40px);line-height:1.2;font-weight:700;letter-spacing:-.01em}
-  .sub{margin:0 0 28px;color:var(--muted);font-size:15px}
-  code{padding:2px 7px;border-radius:6px;background:var(--surface);border:1px solid var(--line);font-family:var(--mono);font-size:13px;color:var(--ink)}
-
+  .omnibox-card{
+    background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:14px;
+    box-shadow:0 8px 30px rgba(15,23,42,.05);
+  }
   .bar{
-    display:flex;align-items:center;gap:4px;padding:6px;
-    background:var(--surface);border:1px solid var(--line);border-radius:16px;
+    display:flex;align-items:center;gap:6px;padding:5px;
+    background:var(--subbg);border:1px solid var(--line);border-radius:13px;
     transition:border-color .15s,box-shadow .15s;
   }
   .bar:focus-within{border-color:var(--accent);box-shadow:0 0 0 4px var(--ring)}
-  .bar .globe{flex:none;width:20px;height:20px;margin-left:12px;color:var(--muted)}
+  .proto-select{
+    flex:none;padding:11px 12px;border:1px solid var(--line);border-radius:10px;
+    background:var(--surface);color:var(--ink);font-family:var(--mono);font-size:14px;font-weight:600;
+    cursor:pointer;outline:0;
+  }
   .bar input{
-    flex:1;min-width:0;padding:13px 10px;border:0;outline:0;background:transparent;
-    color:var(--ink);font:inherit;font-size:16px;
+    flex:1;min-width:0;padding:11px 10px;border:0;outline:0;background:transparent;
+    color:var(--ink);font:inherit;font-size:15.5px;
   }
   .bar input::placeholder{color:var(--muted);opacity:.8}
-  .bar button{
-    flex:none;padding:12px 22px;border:0;border-radius:11px;background:var(--accent);color:var(--accent-ink);
-    font:inherit;font-size:15px;font-weight:600;cursor:pointer;transition:background .15s;
+  .bar button[type="submit"]{
+    flex:none;padding:11px 22px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-ink);
+    font:inherit;font-size:14.5px;font-weight:600;cursor:pointer;transition:background .15s;
   }
-  .bar button:hover{background:var(--accent-hover)}
-  .bar button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+  .bar button[type="submit"]:hover{background:var(--accent-hover)}
+
+  .bar-options{
+    display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;
+    margin-top:12px;padding:4px 4px 0;font-size:13.5px;
+  }
+  .opt-group{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  .opt-item{display:flex;align-items:center;gap:8px;color:var(--muted);transition:opacity .15s}
+  .opt-item.disabled{opacity:.42}
+  .opt-item select{
+    padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--subbg);
+    color:var(--ink);font:inherit;font-size:13px;outline:0;
+  }
+  .opt-item label{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none}
+  .opt-item.disabled label, .opt-item.disabled select, .opt-item.disabled input{cursor:not-allowed}
+  .shortcut-hint{color:var(--muted);font-size:12.5px}
+  kbd{padding:1px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--subbg);font-family:var(--mono);font-size:11.5px;color:var(--ink)}
 
   .resume{
-    display:flex;align-items:center;gap:10px;margin-top:14px;padding:12px 16px;
+    display:flex;align-items:center;gap:10px;margin-top:14px;padding:11px 16px;
     background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;
-    color:var(--muted);font-size:14px;text-decoration:none;transition:background .15s;
+    color:var(--muted);font-size:13.5px;text-decoration:none;transition:background .15s;
   }
   .resume:hover{background:var(--hover)}
-  .resume:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  .resume strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font-weight:600}
-  .resume svg{flex:none;width:16px;height:16px;color:var(--accent)}
+  .resume strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent)}
 
-  h2{margin:40px 0 12px;font-size:14px;font-weight:600;color:var(--muted)}
-  .sites{margin:0;padding:0;list-style:none;background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
-  .sites li+li{border-top:1px solid var(--line)}
-  .sites a{
-    display:grid;grid-template-columns:36px 1fr auto;align-items:center;gap:14px;
-    padding:12px 16px;color:inherit;text-decoration:none;transition:background .15s;
+  .sections{display:grid;grid-template-columns:1.2fr 1fr;gap:22px;margin-top:30px;align-items:start}
+  @media (max-width:860px){.sections{grid-template-columns:1fr}}
+
+  .panel{
+    background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;
   }
-  .sites a:hover{background:var(--hover)}
-  .sites a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-  .mono{
-    display:grid;place-items:center;width:36px;height:36px;border-radius:10px;
-    background:color-mix(in srgb,var(--c) 16%,transparent);color:var(--c);font-size:13px;font-weight:700;
+  .panel-head{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:14px 16px;border-bottom:1px solid var(--line);
   }
-  .name{display:block;font-size:15px;font-weight:600}
-  .desc{display:block;color:var(--muted);font-size:13px}
-  .host{color:var(--muted);font-family:var(--mono);font-size:13px}
+  .panel-head h2{margin:0;font-size:15px;font-weight:700}
+  .btn-sm{
+    padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--subbg);
+    color:var(--ink);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s;
+  }
+  .btn-sm:hover{border-color:var(--accent);background:var(--hover)}
+  .btn-sm.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+  .btn-sm.primary:hover{background:var(--accent-hover)}
+  .btn-sm.danger{color:var(--danger)}
 
-  .hint{margin:20px 0 0;color:var(--muted);font-size:13px}
-  kbd{padding:1px 7px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface);font-family:var(--mono);font-size:12px;color:var(--ink)}
+  .list-reset{margin:0;padding:0;list-style:none}
+  .bm-item{
+    display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);
+    transition:background .15s;
+  }
+  .bm-item:last-child{border-bottom:0}
+  .bm-item:hover{background:var(--hover)}
+  .bm-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit;cursor:pointer}
+  .bm-icon{
+    flex:none;width:38px;height:38px;border-radius:10px;display:grid;place-items:center;
+    font-family:var(--mono);font-size:11.5px;font-weight:700;text-transform:uppercase;
+    background:color-mix(in srgb,var(--c,#2f5bff) 16%,transparent);color:var(--c,#2f5bff);
+  }
+  .bm-info{min-width:0;flex:1}
+  .bm-title-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .bm-title{font-size:14.5px;font-weight:600}
+  .badge{
+    display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;
+    font-family:var(--mono);border:1px solid var(--line);color:var(--muted);background:var(--subbg);
+  }
+  .badge.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,transparent)}
+  .bm-sub{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bm-actions{display:flex;align-items:center;gap:6px;flex:none}
+  .icon-btn{
+    padding:5px 8px;border-radius:7px;border:1px solid transparent;background:transparent;
+    color:var(--muted);font:inherit;font-size:12px;cursor:pointer;
+  }
+  .icon-btn:hover{border-color:var(--line);background:var(--surface);color:var(--ink)}
+  .icon-btn.del:hover{color:var(--danger)}
 
-  @media (max-width:520px){
-    .brand{margin-bottom:28px}
+  .hist-item{
+    display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);
+    transition:background .15s;
+  }
+  .hist-item:last-child{border-bottom:0}
+  .hist-item:hover{background:var(--hover)}
+  .hist-link{flex:1;min-width:0;text-decoration:none;color:inherit;display:flex;flex-direction:column;gap:2px}
+  .hist-top{display:flex;align-items:center;gap:6px}
+  .hist-url{font-family:var(--mono);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hist-meta{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:8px}
+
+  .empty{padding:28px 16px;text-align:center;color:var(--muted);font-size:13.5px}
+
+  /* Modal */
+  .modal-backdrop{
+    display:none;position:fixed;inset:0;z-index:100;background:rgba(8,12,20,.55);backdrop-filter:blur(4px);
+    align-items:center;justify-content:center;padding:18px;
+  }
+  .modal-backdrop.open{display:flex}
+  .modal{
+    width:100%;max-width:480px;max-height:92vh;overflow:auto;background:var(--surface);
+    border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.35);
+  }
+  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+  .modal-head h3{margin:0;font-size:18px}
+  .form-row{margin-bottom:12px}
+  .form-row label{display:block;margin-bottom:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
+  .form-row input[type="text"], .form-row input[type="number"], .form-row input[type="password"], .form-row select{
+    width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+    background:var(--subbg);color:var(--ink);font:inherit;font-size:14px;outline:0;
+  }
+  .form-row input:focus, .form-row select:focus{border-color:var(--accent)}
+  .grid-2{display:grid;grid-template-columns:1fr 110px;gap:10px}
+  .proto-fields{display:none}
+  .proto-fields.active{display:block}
+  .modal-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+  .check-inline{display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer}
+
+  @media (max-width:620px){
     .bar{flex-wrap:wrap}
-    .bar input{flex:1 1 calc(100% - 40px)}
-    .bar button{width:100%}
-    .host{display:none}
-    .sites a{grid-template-columns:36px 1fr}
+    .proto-select{width:100%}
+    .bar input{flex:1 1 100%}
+    .bar button[type="submit"]{width:100%}
   }
-  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
+{{template "nav_css" .}}
 </head>
 <body>
+{{template "nav" .}}
+
 <main>
-  <div class="brand">
-    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="16" cy="16" r="12"/>
-      <path d="M4 16h24M16 4c3.5 3.4 5.4 7.4 5.4 12S19.5 24.6 16 28M16 4c-3.5 3.4-5.4 7.4-5.4 12S12.5 24.6 16 28"/>
-    </svg>
-    <span>Web Proxy Pro</span>
-    <span class="ver">v2.6 Go</span>
+  <div class="hero">
+    <h1>多协议安全访问入口</h1>
   </div>
 
-  <h1>输入网址，直接访问</h1>
-  <p class="sub">支持任意网站。也可以直接在地址后拼接目标站点：<code>/https://目标域名/</code></p>
-
-  <form id="f" autocomplete="off">
-    <div class="bar">
-      <svg class="globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z"/>
-      </svg>
-      <input id="u" type="text" inputmode="url" autocapitalize="off" spellcheck="false" aria-label="目标网址" placeholder="例如 https://www.wikipedia.org 或 github.com" autofocus required>
-      <button type="submit">立即访问</button>
-    </div>
-  </form>
+  <div class="omnibox-card">
+    <form id="launchForm" autocomplete="off">
+      <div class="bar">
+        <select id="protoSel" class="proto-select" aria-label="协议选择">
+          <option value="https" selected>https://</option>
+          <option value="http">http://</option>
+          <option value="ssh">ssh://</option>
+          <option value="vnc">vnc://</option>
+          <option value="rdp">rdp://</option>
+        </select>
+        <input id="targetInput" type="text" autocapitalize="off" spellcheck="false" aria-label="目标地址" placeholder="例如 github.com/owner/repo" autofocus required>
+        <button type="submit">立即进入</button>
+      </div>
+      <div class="bar-options">
+        <div class="opt-group">
+          <div id="profileWrap" class="opt-item">
+            <span>Profile:</span>
+            <select id="profileSel" aria-label="选择 Profile">
+              {{range .Profiles}}
+              <option value="{{.Name}}" {{if eq .Name $.ActiveProfile}}selected{{end}}>{{.Name}}{{if .ProxyURL}} (代理){{end}}</option>
+              {{end}}
+            </select>
+          </div>
+          <div id="sslWrap" class="opt-item">
+            <label>
+              <input type="checkbox" id="sslCheck">
+              <span>Disable SSL Verify</span>
+            </label>
+          </div>
+        </div>
+        <span class="shortcut-hint">按 <kbd>/</kbd> 聚焦地址栏</span>
+      </div>
+    </form>
+  </div>
 
   {{if .LastTarget}}
-  <a class="resume" href="/{{.LastTargetClean}}/">
-    <span>继续上次访问</span>
+  <a class="resume" href="{{.LastLaunchPath}}">
+    <span>继续上次网页会话</span>
     <strong>{{.LastTarget}}</strong>
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
   </a>
   {{end}}
 
-  <h2>常用站点</h2>
-  <ul class="sites">
-    <li><a href="/https://www.wikipedia.org/"><span class="mono" style="--c:#5b6b82">W</span><span><span class="name">Wikipedia</span><span class="desc">在线百科全书</span></span><span class="host">wikipedia.org</span></a></li>
-    <li><a href="/https://github.com/"><span class="mono" style="--c:#8250df">GH</span><span><span class="name">GitHub</span><span class="desc">代码托管与协作</span></span><span class="host">github.com</span></a></li>
-    <li><a href="/https://www.google.com/"><span class="mono" style="--c:#2f7cf6">G</span><span><span class="name">Google</span><span class="desc">搜索引擎</span></span><span class="host">google.com</span></a></li>
-    <li><a href="/https://duckduckgo.com/"><span class="mono" style="--c:#e8590c">DD</span><span><span class="name">DuckDuckGo</span><span class="desc">注重隐私的搜索</span></span><span class="host">duckduckgo.com</span></a></li>
-    <li><a href="/https://news.ycombinator.com/"><span class="mono" style="--c:#f08c00">HN</span><span><span class="name">Hacker News</span><span class="desc">技术与创业资讯</span></span><span class="host">news.ycombinator.com</span></a></li>
-  </ul>
+  <div class="sections">
+    <section class="panel" aria-label="自定义推荐">
+      <div class="panel-head">
+        <h2>常用服务推荐</h2>
+        <button id="btnAddBookmark" class="btn-sm primary" type="button">+ 添加推荐</button>
+      </div>
+      {{if .Bookmarks}}
+      <ul class="list-reset" id="bookmarkList">
+        {{range .Bookmarks}}
+        <li class="bm-item" data-id="{{.ID}}">
+          <a class="bm-main" href="#" data-bookmark-launch="{{.ID}}">
+            <span class="bm-icon" style="--c:{{.IconColor}}">{{.Protocol}}</span>
+            <span class="bm-info">
+              <span class="bm-title-row">
+                <span class="bm-title">{{.Title}}</span>
+                {{if or (eq .Protocol "http") (eq .Protocol "https") (eq .Protocol "ssh")}}
+                <span class="badge">{{.ProfileName}}</span>
+                {{end}}
+                {{if and (eq .Protocol "https") .DisableSSLVerify}}
+                <span class="badge warn">SSL Ignore</span>
+                {{end}}
+              </span>
+              <span class="bm-sub">
+                {{if .Description}}{{.Description}} · {{end}}{{if or (eq .Protocol "http") (eq .Protocol "https")}}{{.Target}}{{else}}{{if .Username}}{{.Username}}@{{end}}{{.Host}}{{if .Port}}:{{.Port}}{{end}}{{end}}
+              </span>
+            </span>
+          </a>
+          <div class="bm-actions">
+            <button class="icon-btn" type="button" data-bm-edit="{{.ID}}">编辑</button>
+            <button class="icon-btn del" type="button" data-bm-del="{{.ID}}">删除</button>
+          </div>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <div class="empty">
+        暂无自定义推荐站点或跳板主机。<br>点击右上角 <strong>+ 添加推荐</strong> 创建 HTTP/HTTPS/SSH/VNC/RDP 快捷入口。
+      </div>
+      {{end}}
+    </section>
 
-  <p class="hint">按 <kbd>/</kbd> 快速回到地址栏</p>
+    <section class="panel" aria-label="直接访问历史">
+      <div class="panel-head">
+        <h2>地址栏访问历史</h2>
+        {{if .History}}
+        <button id="btnClearHistory" class="btn-sm danger" type="button">清空</button>
+        {{end}}
+      </div>
+      {{if .History}}
+      <ul class="list-reset" id="historyList">
+        {{range .History}}
+        <li class="hist-item" data-history-id="{{.ID}}">
+          <a class="hist-link" href="{{.LaunchURL}}">
+            <span class="hist-top">
+              <span class="badge">{{.Protocol}}</span>
+              <span class="hist-url">{{.DisplayURL}}</span>
+            </span>
+            <span class="hist-meta">
+              {{if .ProfileName}}<span>Profile: {{.ProfileName}}</span>{{end}}
+              {{if .DisableSSLVerify}}<span>SSL Ignore</span>{{end}}
+              <span>{{.CreatedAt}}</span>
+            </span>
+          </a>
+          <button class="icon-btn del" type="button" data-hist-del="{{.ID}}" title="删除">✕</button>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <div class="empty">
+        仅记录通过上方地址栏直接发起的访问。<br>页面内跳转或推荐列表点击不会污染历史记录。
+      </div>
+      {{end}}
+    </section>
+  </div>
 </main>
 
+<!-- Add / Edit Bookmark Modal -->
+<div class="modal-backdrop" id="bmModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="bmModalTitle">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="bmModalTitle">添加常用推荐</h3>
+      <button class="icon-btn" type="button" id="btnCloseModal">✕</button>
+    </div>
+    <form id="bmForm">
+      <input type="hidden" id="bmId">
+      <div class="form-row">
+        <label for="bmProto">协议类型</label>
+        <select id="bmProto">
+          <option value="https">https://</option>
+          <option value="http">http://</option>
+          <option value="ssh">ssh://</option>
+          <option value="vnc">vnc://</option>
+          <option value="rdp">rdp://</option>
+        </select>
+      </div>
+      <div class="grid-2">
+        <div class="form-row">
+          <label for="bmTitle">显示名称</label>
+          <input type="text" id="bmTitle" placeholder="例如 内网 GitLab / 生产跳板机" required>
+        </div>
+        <div class="form-row">
+          <label for="bmColor">标识颜色</label>
+          <input type="color" id="bmColor" value="#2f5bff" style="height:40px;padding:3px;width:100%;border-radius:9px;border:1px solid var(--line);background:var(--subbg)">
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="bmDesc">备注说明 (可选)</label>
+        <input type="text" id="bmDesc" placeholder="用途说明">
+      </div>
+
+      <!-- HTTP / HTTPS fields -->
+      <div id="fieldsWeb" class="proto-fields active">
+        <div class="form-row">
+          <label for="bmTarget">目标地址 (URL 或域名)</label>
+          <input type="text" id="bmTarget" placeholder="https://example.com 或 10.0.0.5:8080">
+        </div>
+        <div class="form-row">
+          <label for="bmWebProfile">使用 Profile</label>
+          <select id="bmWebProfile">
+            {{range .Profiles}}
+            <option value="{{.Name}}">{{.Name}}{{if .ProxyURL}} ({{.ProxyURL}}){{end}}</option>
+            {{end}}
+          </select>
+        </div>
+        <div class="form-row" id="bmSSLRow">
+          <label class="check-inline">
+            <input type="checkbox" id="bmSSL">
+            <span>Disable SSL Verify (跳过上游证书校验)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- SSH fields -->
+      <div id="fieldsSSH" class="proto-fields">
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="bmSshHost">主机地址</label>
+            <input type="text" id="bmSshHost" placeholder="10.0.0.10">
+          </div>
+          <div class="form-row">
+            <label for="bmSshPort">端口</label>
+            <input type="number" id="bmSshPort" value="22" min="1" max="65535">
+          </div>
+        </div>
+        <div class="grid-2" style="grid-template-columns:1fr 1fr">
+          <div class="form-row">
+            <label for="bmSshUser">用户名</label>
+            <input type="text" id="bmSshUser" placeholder="root">
+          </div>
+          <div class="form-row">
+            <label for="bmSshProfile">Profile (密钥 & 代理)</label>
+            <select id="bmSshProfile">
+              {{range .Profiles}}
+              <option value="{{.Name}}">{{.Name}}</option>
+              {{end}}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="bmSshAuth">认证方式</label>
+          <select id="bmSshAuth">
+            <option value="auto">自动 (Profile 公钥证书优先，失败转密码)</option>
+            <option value="key">仅使用 Profile 公钥证书</option>
+            <option value="password">用户名 + 密码认证</option>
+          </select>
+        </div>
+        <div class="form-row" id="bmSshPassRow">
+          <label for="bmSshPass">登录密码 (可选，保存后自动登录并启用右侧文件浏览)</label>
+          <input type="password" id="bmSshPass" placeholder="留空则保持原密码或连接时输入">
+        </div>
+      </div>
+
+      <!-- VNC fields -->
+      <div id="fieldsVNC" class="proto-fields">
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="bmVncHost">VNC 主机</label>
+            <input type="text" id="bmVncHost" placeholder="10.0.0.20">
+          </div>
+          <div class="form-row">
+            <label for="bmVncPort">端口</label>
+            <input type="number" id="bmVncPort" value="5900" min="1" max="65535">
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="bmVncPass">VNC 密码 (可选)</label>
+          <input type="password" id="bmVncPass" placeholder="如果服务端需要密码可预填">
+        </div>
+      </div>
+
+      <!-- RDP fields -->
+      <div id="fieldsRDP" class="proto-fields">
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="bmRdpHost">RDP 主机</label>
+            <input type="text" id="bmRdpHost" placeholder="10.0.0.30">
+          </div>
+          <div class="form-row">
+            <label for="bmRdpPort">端口</label>
+            <input type="number" id="bmRdpPort" value="3389" min="1" max="65535">
+          </div>
+        </div>
+        <div class="grid-2" style="grid-template-columns:1fr 1fr">
+          <div class="form-row">
+            <label for="bmRdpDomain">域 (可选)</label>
+            <input type="text" id="bmRdpDomain" placeholder="CORP">
+          </div>
+          <div class="form-row">
+            <label for="bmRdpUser">用户名</label>
+            <input type="text" id="bmRdpUser" placeholder="Administrator">
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="bmRdpPass">密码 (可选)</label>
+          <input type="password" id="bmRdpPass" placeholder="保存后一键直连桌面">
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn-sm" type="button" id="btnCancelModal">取消</button>
+        <button class="btn-sm primary" type="submit">保存推荐</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script>
-var input = document.getElementById('u');
-document.getElementById('f').addEventListener('submit', function(e) {
-  e.preventDefault();
-  var v = input.value.trim();
-  if (!v) return;
-  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
-  location.href = '/' + v;
-});
-document.addEventListener('keydown', function(e) {
-  if (e.key === '/' && document.activeElement !== input && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    e.preventDefault();
-    input.focus();
+(function() {
+  const protoSel = document.getElementById('protoSel');
+  const targetInput = document.getElementById('targetInput');
+  const profileWrap = document.getElementById('profileWrap');
+  const profileSel = document.getElementById('profileSel');
+  const sslWrap = document.getElementById('sslWrap');
+  const sslCheck = document.getElementById('sslCheck');
+
+  const placeholders = {
+    https: '例如 github.com/owner/repo 或 10.0.0.5:8443',
+    http: '例如 192.168.1.1:8080 或 intranet.local',
+    ssh: '例如 root@10.0.0.5:22 或 10.0.0.5',
+    vnc: '例如 10.0.0.8:5900 或 10.0.0.8',
+    rdp: '例如 Administrator@10.0.0.9:3389 或 10.0.0.9'
+  };
+
+  function syncOptionsAvailability() {
+    const p = protoSel.value;
+    const profileEnabled = (p === 'http' || p === 'https' || p === 'ssh');
+    const sslEnabled = (p === 'https');
+
+    profileSel.disabled = !profileEnabled;
+    profileWrap.classList.toggle('disabled', !profileEnabled);
+
+    sslCheck.disabled = !sslEnabled;
+    if (!sslEnabled) sslCheck.checked = false;
+    sslWrap.classList.toggle('disabled', !sslEnabled);
+
+    targetInput.placeholder = placeholders[p] || '';
   }
-});
+
+  protoSel.addEventListener('change', syncOptionsAvailability);
+  syncOptionsAvailability();
+
+  function buildDirectLaunch(proto, rawInput, profile, insecure) {
+    let val = rawInput.trim().replace(/^[a-z]+:\/\//i, '');
+    if (!val) return null;
+
+    if (proto === 'http' || proto === 'https') {
+      const qs = new URLSearchParams();
+      qs.set('__wp_profile', profile || 'default');
+      if (proto === 'https' && insecure) qs.set('__wp_insecure', '1');
+      return {
+        displayURL: proto + '://' + val,
+        host: val.split('/')[0],
+        launchURL: '/' + proto + '/' + val + (qs.toString() ? '?' + qs.toString() : ''),
+        profileName: profile || 'default',
+        disableSSLVerify: proto === 'https' && insecure
+      };
+    }
+
+    if (proto === 'ssh') {
+      let user = '';
+      let hostPort = val;
+      if (hostPort.includes('@')) {
+        const idx = hostPort.lastIndexOf('@');
+        user = hostPort.slice(0, idx);
+        hostPort = hostPort.slice(idx + 1);
+      }
+      const [host, portStr] = hostPort.split(':');
+      const port = parseInt(portStr || '22', 10) || 22;
+      const qs = new URLSearchParams();
+      qs.set('host', host);
+      qs.set('port', String(port));
+      if (user) qs.set('user', user);
+      qs.set('profile', profile || 'default');
+      return {
+        displayURL: 'ssh://' + val,
+        host,
+        launchURL: '/ssh/' + encodeURIComponent(host) + '?' + qs.toString(),
+        profileName: profile || 'default',
+        disableSSLVerify: false
+      };
+    }
+
+    if (proto === 'vnc') {
+      const [host, portStr] = val.split(':');
+      const port = parseInt(portStr || '5900', 10) || 5900;
+      const qs = new URLSearchParams({ host, port: String(port) });
+      return {
+        displayURL: 'vnc://' + val,
+        host,
+        launchURL: '/vnc/' + encodeURIComponent(host) + '?' + qs.toString(),
+        profileName: '',
+        disableSSLVerify: false
+      };
+    }
+
+    if (proto === 'rdp') {
+      let user = '';
+      let hostPort = val;
+      if (hostPort.includes('@')) {
+        const idx = hostPort.lastIndexOf('@');
+        user = hostPort.slice(0, idx);
+        hostPort = hostPort.slice(idx + 1);
+      }
+      const [host, portStr] = hostPort.split(':');
+      const port = parseInt(portStr || '3389', 10) || 3389;
+      const qs = new URLSearchParams({ port: String(port) });
+      if (user) qs.set('user', user);
+      return {
+        displayURL: 'rdp://' + val,
+        host,
+        launchURL: '/rdp/host/' + encodeURIComponent(host) + '?' + qs.toString(),
+        profileName: '',
+        disableSSLVerify: false
+      };
+    }
+    return null;
+  }
+
+  document.getElementById('launchForm').addEventListener('submit', async function(e) {
+    e.preventDefault();
+    const proto = protoSel.value;
+    const raw = targetInput.value.trim();
+    if (!raw) return;
+
+    const info = buildDirectLaunch(proto, raw, profileSel.value, sslCheck.checked);
+    if (!info) return;
+
+    try {
+      await fetch('/__wp/api/history', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          protocol: proto,
+          display_url: info.displayURL,
+          launch_url: info.launchURL,
+          host: info.host,
+          profile_name: info.profileName,
+          disable_ssl_verify: info.disableSSLVerify
+        })
+      });
+    } catch (_) {}
+
+    window.location.href = info.launchURL;
+  });
+
+  document.addEventListener('keydown', function(e) {
+    const tag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
+    if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      targetInput.focus();
+    }
+  });
+
+  // Bookmark cache for launch & edit
+  let bookmarksCache = [];
+  async function loadBookmarksCache() {
+    try {
+      const res = await fetch('/__wp/api/bookmarks', { credentials: 'same-origin' });
+      const data = await res.json();
+      bookmarksCache = data.bookmarks || [];
+    } catch (_) {}
+  }
+  loadBookmarksCache();
+
+  function launchBookmark(bm) {
+    if (!bm) return;
+    if (bm.protocol === 'http' || bm.protocol === 'https') {
+      let t = (bm.target || '').trim().replace(/^[a-z]+:\/\//i, '');
+      const qs = new URLSearchParams();
+      qs.set('__wp_profile', bm.profile_name || 'default');
+      if (bm.protocol === 'https' && bm.disable_ssl_verify) qs.set('__wp_insecure', '1');
+      window.location.href = '/' + bm.protocol + '/' + t + '?' + qs.toString();
+      return;
+    }
+    if (bm.protocol === 'ssh') {
+      const qs = new URLSearchParams({
+        host: bm.host,
+        port: String(bm.port || 22),
+        user: bm.username || '',
+        profile: bm.profile_name || 'default',
+        auth: bm.auth_type || 'auto',
+        bookmark: String(bm.id)
+      });
+      window.location.href = '/ssh/' + encodeURIComponent(bm.host) + '?' + qs.toString();
+      return;
+    }
+    if (bm.protocol === 'vnc') {
+      const qs = new URLSearchParams({
+        host: bm.host,
+        port: String(bm.port || 5900),
+        bookmark: String(bm.id)
+      });
+      window.location.href = '/vnc/' + encodeURIComponent(bm.host) + '?' + qs.toString();
+      return;
+    }
+    if (bm.protocol === 'rdp') {
+      const qs = new URLSearchParams({
+        port: String(bm.port || 3389),
+        user: bm.username || '',
+        domain: bm.domain || '',
+        bookmark: String(bm.id)
+      });
+      window.location.href = '/rdp/host/' + encodeURIComponent(bm.host) + '?' + qs.toString();
+    }
+  }
+
+  document.addEventListener('click', async function(e) {
+    const launchEl = e.target.closest('[data-bookmark-launch]');
+    if (launchEl) {
+      e.preventDefault();
+      const id = Number(launchEl.getAttribute('data-bookmark-launch'));
+      if (!bookmarksCache.length) await loadBookmarksCache();
+      const bm = bookmarksCache.find(x => x.id === id);
+      launchBookmark(bm);
+      return;
+    }
+
+    const editBtn = e.target.closest('[data-bm-edit]');
+    if (editBtn) {
+      const id = Number(editBtn.getAttribute('data-bm-edit'));
+      if (!bookmarksCache.length) await loadBookmarksCache();
+      const bm = bookmarksCache.find(x => x.id === id);
+      if (bm) openModal(bm);
+      return;
+    }
+
+    const delBmBtn = e.target.closest('[data-bm-del]');
+    if (delBmBtn) {
+      const id = delBmBtn.getAttribute('data-bm-del');
+      if (!confirm('确认删除这条推荐吗？')) return;
+      const res = await fetch('/__wp/api/bookmarks?id=' + encodeURIComponent(id), {
+        method: 'DELETE',
+        credentials: 'same-origin'
+      });
+      if (res.ok) location.reload();
+      return;
+    }
+
+    const delHistBtn = e.target.closest('[data-hist-del]');
+    if (delHistBtn) {
+      const id = delHistBtn.getAttribute('data-hist-del');
+      const res = await fetch('/__wp/api/history?id=' + encodeURIComponent(id), {
+        method: 'DELETE',
+        credentials: 'same-origin'
+      });
+      if (res.ok) location.reload();
+    }
+  });
+
+  const btnClearHistory = document.getElementById('btnClearHistory');
+  if (btnClearHistory) {
+    btnClearHistory.addEventListener('click', async () => {
+      if (!confirm('确认清空所有地址栏访问历史？')) return;
+      const res = await fetch('/__wp/api/history?all=1', { method: 'DELETE', credentials: 'same-origin' });
+      if (res.ok) location.reload();
+    });
+  }
+
+  // Modal logic
+  const modalBackdrop = document.getElementById('bmModalBackdrop');
+  const bmProto = document.getElementById('bmProto');
+  const bmSshAuth = document.getElementById('bmSshAuth');
+  const fieldsWeb = document.getElementById('fieldsWeb');
+  const fieldsSSH = document.getElementById('fieldsSSH');
+  const fieldsVNC = document.getElementById('fieldsVNC');
+  const fieldsRDP = document.getElementById('fieldsRDP');
+
+  function syncModalProtoFields() {
+    const p = bmProto.value;
+    fieldsWeb.classList.toggle('active', p === 'http' || p === 'https');
+    fieldsSSH.classList.toggle('active', p === 'ssh');
+    fieldsVNC.classList.toggle('active', p === 'vnc');
+    fieldsRDP.classList.toggle('active', p === 'rdp');
+    document.getElementById('bmSSLRow').style.display = p === 'https' ? 'block' : 'none';
+    syncSSHAuthFields();
+  }
+
+  function syncSSHAuthFields() {
+    const showPass = bmSshAuth.value !== 'key';
+    document.getElementById('bmSshPassRow').style.display = showPass ? 'block' : 'none';
+  }
+
+  bmProto.addEventListener('change', syncModalProtoFields);
+  bmSshAuth.addEventListener('change', syncSSHAuthFields);
+
+  function openModal(bm) {
+    document.getElementById('bmModalTitle').textContent = bm ? '编辑常用推荐' : '添加常用推荐';
+    document.getElementById('bmId').value = bm ? bm.id : '';
+    bmProto.value = bm ? bm.protocol : protoSel.value;
+    document.getElementById('bmTitle').value = bm ? bm.title : '';
+    document.getElementById('bmDesc').value = bm ? (bm.description || '') : '';
+    document.getElementById('bmColor').value = bm ? (bm.icon_color || '#2f5bff') : '#2f5bff';
+
+    document.getElementById('bmTarget').value = bm ? (bm.target || '') : '';
+    document.getElementById('bmWebProfile').value = bm ? (bm.profile_name || 'default') : profileSel.value;
+    document.getElementById('bmSSL').checked = bm ? Boolean(bm.disable_ssl_verify) : false;
+
+    document.getElementById('bmSshHost').value = bm && bm.protocol === 'ssh' ? (bm.host || '') : '';
+    document.getElementById('bmSshPort').value = bm && bm.protocol === 'ssh' ? (bm.port || 22) : 22;
+    document.getElementById('bmSshUser').value = bm && bm.protocol === 'ssh' ? (bm.username || '') : '';
+    document.getElementById('bmSshProfile').value = bm && bm.protocol === 'ssh' ? (bm.profile_name || 'default') : profileSel.value;
+    document.getElementById('bmSshAuth').value = bm && bm.protocol === 'ssh' ? (bm.auth_type || 'auto') : 'auto';
+    document.getElementById('bmSshPass').value = '';
+
+    document.getElementById('bmVncHost').value = bm && bm.protocol === 'vnc' ? (bm.host || '') : '';
+    document.getElementById('bmVncPort').value = bm && bm.protocol === 'vnc' ? (bm.port || 5900) : 5900;
+    document.getElementById('bmVncPass').value = '';
+
+    document.getElementById('bmRdpHost').value = bm && bm.protocol === 'rdp' ? (bm.host || '') : '';
+    document.getElementById('bmRdpPort').value = bm && bm.protocol === 'rdp' ? (bm.port || 3389) : 3389;
+    document.getElementById('bmRdpDomain').value = bm && bm.protocol === 'rdp' ? (bm.domain || '') : '';
+    document.getElementById('bmRdpUser').value = bm && bm.protocol === 'rdp' ? (bm.username || '') : '';
+    document.getElementById('bmRdpPass').value = '';
+
+    syncModalProtoFields();
+    modalBackdrop.classList.add('open');
+  }
+
+  function closeModal() {
+    modalBackdrop.classList.remove('open');
+  }
+
+  document.getElementById('btnAddBookmark').addEventListener('click', () => openModal(null));
+  document.getElementById('btnCloseModal').addEventListener('click', closeModal);
+  document.getElementById('btnCancelModal').addEventListener('click', closeModal);
+  modalBackdrop.addEventListener('click', (e) => {
+    if (e.target === modalBackdrop) closeModal();
+  });
+
+  document.getElementById('bmForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const idVal = document.getElementById('bmId').value;
+    const p = bmProto.value;
+    const payload = {
+      id: idVal ? Number(idVal) : 0,
+      title: document.getElementById('bmTitle').value.trim(),
+      description: document.getElementById('bmDesc').value.trim(),
+      icon_color: document.getElementById('bmColor').value,
+      protocol: p,
+      has_password: Boolean(idVal)
+    };
+
+    if (p === 'http' || p === 'https') {
+      payload.target = document.getElementById('bmTarget').value.trim();
+      payload.profile_name = document.getElementById('bmWebProfile').value;
+      payload.disable_ssl_verify = p === 'https' && document.getElementById('bmSSL').checked;
+      if (!payload.target) return alert('请输入目标地址');
+    } else if (p === 'ssh') {
+      payload.host = document.getElementById('bmSshHost').value.trim();
+      payload.port = parseInt(document.getElementById('bmSshPort').value, 10) || 22;
+      payload.username = document.getElementById('bmSshUser').value.trim();
+      payload.profile_name = document.getElementById('bmSshProfile').value;
+      payload.auth_type = document.getElementById('bmSshAuth').value;
+      payload.password = document.getElementById('bmSshPass').value;
+      payload.target = `ssh://${payload.username ? payload.username + '@' : ''}${payload.host}:${payload.port}`;
+      if (!payload.host) return alert('请输入 SSH 主机地址');
+    } else if (p === 'vnc') {
+      payload.host = document.getElementById('bmVncHost').value.trim();
+      payload.port = parseInt(document.getElementById('bmVncPort').value, 10) || 5900;
+      payload.password = document.getElementById('bmVncPass').value;
+      payload.target = `vnc://${payload.host}:${payload.port}`;
+      if (!payload.host) return alert('请输入 VNC 主机地址');
+    } else if (p === 'rdp') {
+      payload.host = document.getElementById('bmRdpHost').value.trim();
+      payload.port = parseInt(document.getElementById('bmRdpPort').value, 10) || 3389;
+      payload.domain = document.getElementById('bmRdpDomain').value.trim();
+      payload.username = document.getElementById('bmRdpUser').value.trim();
+      payload.password = document.getElementById('bmRdpPass').value;
+      payload.target = `rdp://${payload.host}:${payload.port}`;
+      if (!payload.host) return alert('请输入 RDP 主机地址');
+    }
+
+    const res = await fetch('/__wp/api/bookmarks', {
+      method: idVal ? 'PUT' : 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      alert(out.error || '保存失败');
+      return;
+    }
+    location.reload();
+  });
+})();
 </script>
 </body>
 </html>

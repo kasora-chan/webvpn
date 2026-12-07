@@ -1,0 +1,54 @@
+{{define "nav"}}
+<header class="wp-nav">
+  <div class="wp-nav-inner">
+    <a class="wp-brand" href="/">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="16" cy="16" r="12"/>
+        <path d="M4 16h24M16 4c3.5 3.4 5.4 7.4 5.4 12S19.5 24.6 16 28M16 4c-3.5 3.4-5.4 7.4-5.4 12S12.5 24.6 16 28"/>
+      </svg>
+      <span>WebVPN</span>
+      <span class="wp-ver">v3.0</span>
+    </a>
+    <nav class="wp-tabs" aria-label="主导航">
+      <a class="wp-tab {{if eq .ActiveNav "home"}}active{{end}}" href="/">主页</a>
+      <a class="wp-tab {{if eq .ActiveNav "profile"}}active{{end}}" href="/profile/">Profile 管理</a>
+      <a class="wp-tab {{if eq .ActiveNav "setting"}}active{{end}}" href="/setting/">控制面板</a>
+      <span class="wp-nav-sep"></span>
+      <a class="wp-tab wp-tab-proto {{if eq .ActiveNav "ssh"}}active{{end}}" href="/ssh/">SSH</a>
+      <a class="wp-tab wp-tab-proto {{if eq .ActiveNav "vnc"}}active{{end}}" href="/vnc/">VNC</a>
+      <a class="wp-tab wp-tab-proto" href="/rdp/">RDP</a>
+    </nav>
+  </div>
+</header>
+{{end}}
+{{define "nav_css"}}
+<style>
+  .wp-nav{
+    position:sticky;top:0;z-index:50;
+    background:color-mix(in srgb,var(--surface) 88%,transparent);
+    backdrop-filter:blur(12px);
+    border-bottom:1px solid var(--line);
+  }
+  .wp-nav-inner{
+    max-width:1120px;margin:0 auto;padding:10px 20px;
+    display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
+  }
+  .wp-brand{
+    display:flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none;font-weight:700;font-size:15px;
+  }
+  .wp-brand svg{width:24px;height:24px;color:var(--accent)}
+  .wp-ver{
+    padding:1px 7px;border-radius:999px;border:1px solid var(--line);
+    color:var(--muted);font-size:11px;font-weight:600;
+  }
+  .wp-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .wp-tab{
+    padding:7px 13px;border-radius:10px;color:var(--muted);text-decoration:none;
+    font-size:13.5px;font-weight:500;transition:background .15s,color .15s;
+  }
+  .wp-tab:hover{background:var(--hover);color:var(--ink)}
+  .wp-tab.active{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-weight:600}
+  .wp-tab-proto{font-family:var(--mono);font-size:12.5px}
+  .wp-nav-sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+</style>
+{{end}}

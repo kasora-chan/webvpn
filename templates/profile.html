@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Profile 管理 - WebVPN Pro</title>
+<style>
+  :root{
+    color-scheme:light dark;
+    --bg:#eef1f6; --surface:#ffffff; --hover:#f4f7fc; --subbg:#f7f9fc;
+    --ink:#16202c; --muted:#5c6b7e; --line:#dce2ec;
+    --accent:#2f5bff; --accent-ink:#ffffff; --accent-hover:#2048dd;
+    --danger:#d9383a; --ok:#129468;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0c121d; --surface:#141d2c; --hover:#1b263a; --subbg:#101724;
+      --ink:#e8eef7; --muted:#92a2b8; --line:#253247;
+      --accent:#6b8cff; --accent-ink:#0b1220; --accent-hover:#87a2ff;
+      --danger:#f87171; --ok:#34d399;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5}
+  main{max-width:1120px;margin:0 auto;padding:24px 20px 64px;display:grid;grid-template-columns:260px 1fr;gap:20px;align-items:start}
+  @media (max-width:860px){main{grid-template-columns:1fr}}
+
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-bottom:18px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
+  .card-head h2,.card-head h3{margin:0;font-size:15px;font-weight:700}
+  .card-body{padding:16px}
+
+  .plist{list-style:none;margin:0;padding:8px}
+  .pitem{display:flex;align-items:center;gap:6px;border-radius:10px;margin-bottom:4px}
+  .pitem a{
+    flex:1;min-width:0;display:flex;flex-direction:column;padding:9px 11px;border-radius:10px;
+    text-decoration:none;color:inherit;transition:background .15s;
+  }
+  .pitem a:hover{background:var(--hover)}
+  .pitem.active a{background:color-mix(in srgb,var(--accent) 13%,transparent);color:var(--accent)}
+  .pname{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .psub{font-family:var(--mono);font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  .btn{
+    padding:7px 13px;border-radius:9px;border:1px solid var(--line);background:var(--subbg);
+    color:var(--ink);font:inherit;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;
+  }
+  .btn:hover{border-color:var(--accent);background:var(--hover)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+  .btn.primary:hover{background:var(--accent-hover)}
+  .btn.danger{color:var(--danger)}
+  .btn.sm{padding:5px 10px;font-size:12px}
+
+  .input-row{display:flex;gap:8px;flex-wrap:wrap}
+  input[type="text"], input[type="number"], select, textarea{
+    padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+    background:var(--subbg);color:var(--ink);font:inherit;font-size:13.5px;outline:0;
+  }
+  input[type="text"]:focus, select:focus, textarea:focus{border-color:var(--accent)}
+  .mono{font-family:var(--mono)}
+  .muted{color:var(--muted);font-size:13px}
+
+  .keybox{
+    padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--subbg);
+    font-family:var(--mono);font-size:12.5px;word-break:break-all;margin-bottom:10px;
+  }
+  .cert-url-bar{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+    padding:10px 12px;border-radius:10px;border:1px dashed var(--line);background:var(--subbg);margin-top:10px;font-size:12.5px;
+  }
+  .cert-url-bar code{font-family:var(--mono);word-break:break-all}
+
+  .cookie-layout{display:grid;grid-template-columns:200px 1fr;gap:14px}
+  @media (max-width:720px){.cookie-layout{grid-template-columns:1fr}}
+  .site-list{border:1px solid var(--line);border-radius:12px;background:var(--subbg);padding:6px;max-height:420px;overflow:auto}
+  .site-btn{
+    width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;
+    padding:8px 10px;border:0;border-radius:8px;background:transparent;color:var(--ink);
+    font:inherit;font-size:13px;text-align:left;cursor:pointer;
+  }
+  .site-btn:hover{background:var(--hover)}
+  .site-btn.active{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-weight:600}
+  .count-pill{font-family:var(--mono);font-size:11px;padding:1px 6px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--muted)}
+
+  .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:9px 11px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+  th{background:var(--subbg);color:var(--muted);font-weight:600;font-size:12px}
+  tr:last-child td{border-bottom:0}
+  .val-cell{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:12px}
+  .flag{display:inline-block;padding:1px 5px;border-radius:5px;border:1px solid var(--line);font-size:11px;font-family:var(--mono);margin-right:3px}
+
+  .msg{display:none;padding:9px 12px;border-radius:9px;font-size:13px;margin-top:10px}
+  .msg.ok{display:block;background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+  .msg.err{display:block;background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
+
+  .modal-backdrop{
+    display:none;position:fixed;inset:0;z-index:100;background:rgba(8,12,20,.55);backdrop-filter:blur(4px);
+    align-items:center;justify-content:center;padding:16px;
+  }
+  .modal-backdrop.open{display:flex}
+  .modal{width:100%;max-width:460px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px}
+  .modal h3{margin:0 0 14px;font-size:17px}
+  .form-row{margin-bottom:11px}
+  .form-row label{display:block;margin-bottom:4px;font-size:12px;font-weight:600;color:var(--muted)}
+  .form-row input,.form-row select,.form-row textarea{width:100%}
+  .modal-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+</style>
+{{template "nav_css" .}}
+</head>
+<body>
+{{template "nav" .}}
+
+<main>
+  <aside>
+    <div class="card">
+      <div class="card-head">
+        <h2>Profiles</h2>
+      </div>
+      <ul class="plist">
+        {{range .Profiles}}
+        <li class="pitem {{if eq .Name $.SelectedName}}active{{end}}">
+          <a href="/profile/{{.Name}}">
+            <span class="pname">{{.Name}}</span>
+            <span class="psub">{{if .ProxyURL}}{{.ProxyURL}}{{else}}直连 (无代理){{end}}</span>
+          </a>
+          {{if ne .Name "default"}}
+          <button class="btn sm danger" type="button" data-del-profile="{{.Name}}" title="删除">✕</button>
+          {{end}}
+        </li>
+        {{end}}
+      </ul>
+      <div class="card-body" style="border-top:1px solid var(--line)">
+        <form id="newProfileForm" class="input-row">
+          <input id="newProfileName" type="text" placeholder="新 Profile 名称" style="flex:1;min-width:0" required>
+          <button class="btn primary sm" type="submit">+ 创建</button>
+        </form>
+        <div id="newProfileMsg" class="msg"></div>
+      </div>
+    </div>
+  </aside>
+
+  <section>
+    {{if .SelectedProfile}}
+    <div class="card">
+      <div class="card-head">
+        <h2>Profile: <span class="mono">{{.SelectedProfile.Name}}</span></h2>
+        <span class="muted">独立代理、Cookie 与 SSH 密钥隔离空间</span>
+      </div>
+      <div class="card-body">
+        <form id="proxyForm">
+          <label for="proxyInput" style="display:block;font-size:13px;font-weight:600;margin-bottom:6px">上游代理配置 (HTTP / HTTPS / SOCKS5)</label>
+          <div class="input-row">
+            <input id="proxyInput" type="text" class="mono" style="flex:1;min-width:220px" value="{{.SelectedProfile.ProxyURL}}" placeholder="留空表示直连；支持 socks5://127.0.0.1:1080 或 http://user:pass@host:port">
+            <button class="btn primary" type="submit">保存代理</button>
+            <button class="btn" type="button" id="btnClearProxy">设为直连</button>
+          </div>
+          <div id="proxyMsg" class="msg"></div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>SSH 公钥与证书导出</h3>
+        <div class="input-row">
+          <button class="btn sm" type="button" id="btnCopyPub">复制公钥</button>
+          <a class="btn sm" href="/ssh/cert/{{.SelectedProfile.Name}}" download="{{.SelectedProfile.Name}}.pub">下载 .pub</a>
+          <button class="btn sm danger" type="button" id="btnRegenSSH">重新生成密钥</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="keybox" id="sshPubBox">{{.SelectedProfile.SSHPublicKey}}</div>
+        <div class="cert-url-bar">
+          <div>
+            <span class="muted">公开链接:</span>
+            <code id="certFullUrl">{{.Origin}}/ssh/cert/{{.SelectedProfile.Name}}</code>
+          </div>
+          <button class="btn sm" type="button" id="btnCopyCurl">复制安装命令</button>
+        </div>
+        <div id="sshMsg" class="msg"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>Cookie 管理 (按站点隔离与编辑)</h3>
+        <div class="input-row">
+          <button class="btn sm primary" type="button" id="btnAddCookie">+ 新增 Cookie</button>
+          <button class="btn sm danger" type="button" id="btnClearSiteCookies" style="display:none">清空该站点</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="cookie-layout">
+          <div>
+            <input id="siteFilterInput" type="text" placeholder="搜索站点..." style="width:100%;margin-bottom:8px">
+            <div class="site-list" id="siteList"></div>
+          </div>
+          <div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>值</th>
+                    <th>Domain / Path</th>
+                    <th>属性</th>
+                    <th style="width:110px">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="cookieTbody">
+                  <tr><td colspan="5" class="muted" style="text-align:center;padding:24px">加载中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    {{end}}
+  </section>
+</main>
+
+<!-- Add / Edit Cookie Modal -->
+<div class="modal-backdrop" id="cookieModal">
+  <div class="modal">
+    <h3 id="cookieModalTitle">编辑 / 新增 Cookie</h3>
+    <form id="cookieForm">
+      <input type="hidden" id="cId">
+      <div class="form-row">
+        <label for="cSite">站点 (Site, 如 github.com)</label>
+        <input id="cSite" type="text" placeholder="github.com" required>
+      </div>
+      <div class="form-row">
+        <label for="cDomain">Domain (主机匹配用，如 .github.com 或 github.com)</label>
+        <input id="cDomain" type="text" placeholder=".github.com">
+      </div>
+      <div class="form-row">
+        <label for="cPath">Path</label>
+        <input id="cPath" type="text" value="/">
+      </div>
+      <div class="form-row">
+        <label for="cName">Name</label>
+        <input id="cName" type="text" required>
+      </div>
+      <div class="form-row">
+        <label for="cValue">Value</label>
+        <textarea id="cValue" rows="3" class="mono"></textarea>
+      </div>
+      <div class="form-row" style="display:flex;gap:16px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;margin:0"><input id="cSecure" type="checkbox"> Secure</label>
+        <label style="display:flex;align-items:center;gap:6px;margin:0"><input id="cHttpOnly" type="checkbox"> HttpOnly</label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" id="btnCancelCookie">取消</button>
+        <button class="btn primary" type="submit">保存 Cookie</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+(function() {
+  const profileName = {{.SelectedName}};
+
+  function showMsg(el, text, ok) {
+    el.textContent = text;
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+  }
+
+  document.getElementById('newProfileForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('newProfileName').value.trim();
+    const msgEl = document.getElementById('newProfileMsg');
+    const res = await fetch('/__wp/api/profiles', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+    const data = await res.json();
+    if (!res.ok) return showMsg(msgEl, data.error || '创建失败', false);
+    window.location.href = '/profile/' + encodeURIComponent(data.profile.name);
+  });
+
+  document.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('[data-del-profile]');
+    if (!delBtn) return;
+    const name = delBtn.getAttribute('data-del-profile');
+    if (!confirm(`确定删除 Profile "${name}"？该 Profile 下的 Cookie 与配置将被清除。`)) return;
+    const res = await fetch('/__wp/api/profiles?name=' + encodeURIComponent(name), {
+      method: 'DELETE',
+      credentials: 'same-origin'
+    });
+    if (res.ok) window.location.href = '/profile/';
+    else {
+      const d = await res.json();
+      alert(d.error || '删除失败');
+    }
+  });
+
+  const proxyForm = document.getElementById('proxyForm');
+  if (proxyForm) {
+    proxyForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const proxy_url = document.getElementById('proxyInput').value.trim();
+      const res = await fetch('/__wp/api/profiles/proxy', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: profileName, proxy_url })
+      });
+      const data = await res.json();
+      const msgEl = document.getElementById('proxyMsg');
+      if (!res.ok) return showMsg(msgEl, data.error || '保存失败', false);
+      showMsg(msgEl, proxy_url ? '代理已更新为 ' + proxy_url : '已切换为直连模式', true);
+    });
+
+    document.getElementById('btnClearProxy').addEventListener('click', () => {
+      document.getElementById('proxyInput').value = '';
+      proxyForm.dispatchEvent(new Event('submit'));
+    });
+  }
+
+  const btnCopyPub = document.getElementById('btnCopyPub');
+  if (btnCopyPub) {
+    btnCopyPub.addEventListener('click', async () => {
+      const txt = document.getElementById('sshPubBox').textContent.trim();
+      await navigator.clipboard.writeText(txt);
+      showMsg(document.getElementById('sshMsg'), '已复制 SSH 公钥到剪贴板', true);
+    });
+    document.getElementById('btnCopyCurl').addEventListener('click', async () => {
+      const u = document.getElementById('certFullUrl').textContent.trim();
+      const cmd = `mkdir -p ~/.ssh && curl -fsSL "${u}" >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+      await navigator.clipboard.writeText(cmd);
+      showMsg(document.getElementById('sshMsg'), '已复制一键部署公钥命令', true);
+    });
+    document.getElementById('btnRegenSSH').addEventListener('click', async () => {
+      if (!confirm('重新生成 SSH 密钥后，原公钥将失效，需要重新部署到目标服务器。继续？')) return;
+      const res = await fetch('/__wp/api/profiles/ssh-regenerate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: profileName })
+      });
+      const data = await res.json();
+      if (!res.ok) return showMsg(document.getElementById('sshMsg'), data.error || '重新生成失败', false);
+      document.getElementById('sshPubBox').textContent = data.profile.ssh_public_key;
+      showMsg(document.getElementById('sshMsg'), '已生成新的 SSH 密钥对', true);
+    });
+  }
+
+  // Cookie management
+  let currentSite = '';
+  let allSites = [];
+  let allCookies = [];
+
+  async function loadCookies() {
+    const res = await fetch(`/__wp/api/cookies?profile=${encodeURIComponent(profileName)}&site=${encodeURIComponent(currentSite)}`, {
+      credentials: 'same-origin'
+    });
+    const data = await res.json();
+    allSites = data.sites || [];
+    allCookies = data.cookies || [];
+    renderSites();
+    renderCookies();
+  }
+
+  function renderSites() {
+    const filter = (document.getElementById('siteFilterInput').value || '').trim().toLowerCase();
+    const listEl = document.getElementById('siteList');
+    const total = allSites.reduce((acc, s) => acc + s.count, 0);
+    let html = `<button type="button" class="site-btn ${currentSite === '' ? 'active' : ''}" data-site=""><span>全部站点</span><span class="count-pill">${total}</span></button>`;
+    for (const s of allSites) {
+      if (filter && !s.site.toLowerCase().includes(filter)) continue;
+      html += `<button type="button" class="site-btn ${currentSite === s.site ? 'active' : ''}" data-site="${escapeAttr(s.site)}"><span>${escapeHtml(s.site)}</span><span class="count-pill">${s.count}</span></button>`;
+    }
+    listEl.innerHTML = html;
+    document.getElementById('btnClearSiteCookies').style.display = currentSite ? 'inline-flex' : 'none';
+  }
+
+  function renderCookies() {
+    const tbody = document.getElementById('cookieTbody');
+    if (!allCookies.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">暂无 Cookie 记录</td></tr>';
+      return;
+    }
+    tbody.innerHTML = allCookies.map(c => `
+      <tr>
+        <td><strong>${escapeHtml(c.name)}</strong><div class="muted" style="font-size:11px">${escapeHtml(c.site)}</div></td>
+        <td class="val-cell" title="${escapeAttr(c.value)}">${escapeHtml(c.value)}</td>
+        <td class="mono" style="font-size:12px">${escapeHtml(c.domain)}<br>${escapeHtml(c.path)}</td>
+        <td>
+          ${c.secure ? '<span class="flag">Secure</span>' : ''}
+          ${c.http_only ? '<span class="flag">HttpOnly</span>' : ''}
+          ${c.same_site ? `<span class="flag">${escapeHtml(c.same_site)}</span>` : ''}
+        </td>
+        <td>
+          <button class="btn sm" type="button" data-edit-cookie="${c.id}">编辑</button>
+          <button class="btn sm danger" type="button" data-del-cookie="${c.id}">删除</button>
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  }
+  function escapeAttr(s) { return escapeHtml(s); }
+
+  document.getElementById('siteFilterInput').addEventListener('input', renderSites);
+  document.getElementById('siteList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-site]');
+    if (!btn) return;
+    currentSite = btn.getAttribute('data-site') || '';
+    loadCookies();
+  });
+
+  document.getElementById('btnClearSiteCookies').addEventListener('click', async () => {
+    if (!currentSite) return;
+    if (!confirm(`确定清空站点 ${currentSite} 的全部 Cookie？`)) return;
+    const res = await fetch(`/__wp/api/cookies/site?profile=${encodeURIComponent(profileName)}&site=${encodeURIComponent(currentSite)}`, {
+      method: 'DELETE',
+      credentials: 'same-origin'
+    });
+    if (res.ok) {
+      currentSite = '';
+      loadCookies();
+    }
+  });
+
+  const cookieModal = document.getElementById('cookieModal');
+  function openCookieModal(c) {
+    document.getElementById('cookieModalTitle').textContent = c ? '编辑 Cookie' : '新增 Cookie';
+    document.getElementById('cId').value = c ? c.id : '';
+    document.getElementById('cSite').value = c ? c.site : (currentSite || '');
+    document.getElementById('cDomain').value = c ? c.domain : (currentSite || '');
+    document.getElementById('cPath').value = c ? c.path : '/';
+    document.getElementById('cName').value = c ? c.name : '';
+    document.getElementById('cValue').value = c ? c.value : '';
+    document.getElementById('cSecure').checked = c ? Boolean(c.secure) : false;
+    document.getElementById('cHttpOnly').checked = c ? Boolean(c.http_only) : false;
+    cookieModal.classList.add('open');
+  }
+
+  document.getElementById('btnAddCookie').addEventListener('click', () => openCookieModal(null));
+  document.getElementById('btnCancelCookie').addEventListener('click', () => cookieModal.classList.remove('open'));
+  cookieModal.addEventListener('click', (e) => {
+    if (e.target === cookieModal) cookieModal.classList.remove('open');
+  });
+
+  document.getElementById('cookieTbody').addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('[data-edit-cookie]');
+    if (editBtn) {
+      const id = Number(editBtn.getAttribute('data-edit-cookie'));
+      const c = allCookies.find(x => x.id === id);
+      if (c) openCookieModal(c);
+      return;
+    }
+    const delBtn = e.target.closest('[data-del-cookie]');
+    if (delBtn) {
+      const id = delBtn.getAttribute('data-del-cookie');
+      if (!confirm('确认删除该 Cookie？')) return;
+      const res = await fetch(`/__wp/api/cookies?profile=${encodeURIComponent(profileName)}&id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin'
+      });
+      if (res.ok) loadCookies();
+    }
+  });
+
+  document.getElementById('cookieForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const idVal = document.getElementById('cId').value;
+    const site = document.getElementById('cSite').value.trim();
+    const domain = document.getElementById('cDomain').value.trim() || site;
+    const payload = {
+      id: idVal ? Number(idVal) : 0,
+      profile: profileName,
+      site,
+      domain,
+      path: document.getElementById('cPath').value.trim() || '/',
+      name: document.getElementById('cName').value.trim(),
+      value: document.getElementById('cValue').value,
+      secure: document.getElementById('cSecure').checked,
+      http_only: document.getElementById('cHttpOnly').checked
+    };
+    const res = await fetch('/__wp/api/cookies', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const out = await res.json();
+    if (!res.ok) return alert(out.error || '保存失败');
+    cookieModal.classList.remove('open');
+    loadCookies();
+  });
+
+  loadCookies();
+})();
+</script>
+</body>
+</html>

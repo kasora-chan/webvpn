@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SSH 终端 - WebVPN Pro</title>
+<link rel="stylesheet" href="/__wp/static/vendor/xterm/xterm.css">
+<style>
+  :root{
+    --bg:#0b111b; --panel:#131c2b; --sub:#0f1724; --line:#243146;
+    --ink:#e6edf7; --muted:#8fa1b9; --accent:#4c7dff; --accent-hover:#648eff;
+    --ok:#10b981; --danger:#ef4444; --warn:#f59e0b;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);overflow:hidden}
+  body{display:flex;flex-direction:column}
+
+  .topbar{
+    height:48px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line);
+  }
+  .top-left,.top-right{display:flex;align-items:center;gap:10px;min-width:0}
+  .back-btn{
+    padding:5px 10px;border:1px solid var(--line);border-radius:8px;color:var(--muted);
+    text-decoration:none;font-size:13px;white-space:nowrap;
+  }
+  .back-btn:hover{color:var(--ink);border-color:var(--accent)}
+  .proto-badge{
+    padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;font-family:var(--mono);
+    background:rgba(16,185,129,.16);color:#6ee7b7;
+  }
+  .target-label{font-family:var(--mono);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pill{padding:2px 9px;border-radius:999px;font-size:12px;background:rgba(143,161,185,.14);color:var(--muted)}
+  .pill.ok{background:rgba(16,185,129,.16);color:#6ee7b7}
+  .pill.err{background:rgba(239,68,68,.18);color:#fca5a5}
+  .btn{
+    padding:6px 11px;border:1px solid var(--line);border-radius:8px;background:#1a2538;
+    color:var(--ink);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;
+  }
+  .btn:hover{border-color:var(--accent)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{background:var(--accent-hover)}
+
+  .workspace{flex:1;min-height:0;display:flex;overflow:hidden}
+  .term-pane{flex:1;min-width:0;padding:8px;background:#080d16;position:relative;display:flex}
+  #terminal{flex:1;width:100%;height:100%}
+
+  /* Right-side File Browser (shown only when connected with cert or stored creds) */
+  .file-pane{
+    width:380px;max-width:45vw;flex:none;display:none;flex-direction:column;
+    background:var(--panel);border-left:1px solid var(--line);position:relative;
+  }
+  .file-pane.visible{display:flex}
+  .file-pane.drag-over::after{
+    content:"释放文件即可通过 SCP 上传到当前目录";
+    position:absolute;inset:8px;border:2px dashed var(--accent);border-radius:12px;
+    background:rgba(11,17,27,.86);display:grid;place-items:center;
+    font-size:14px;font-weight:600;color:#93b4ff;z-index:20;pointer-events:none;
+  }
+  .fb-head{
+    padding:10px 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;
+  }
+  .fb-head strong{font-size:13.5px}
+  .fb-toolbar{
+    padding:8px 10px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  }
+  .fb-path-bar{
+    padding:8px 10px;border-bottom:1px solid var(--line);display:flex;gap:6px;background:var(--sub);
+  }
+  .fb-path-bar input{
+    flex:1;min-width:0;padding:6px 9px;border:1px solid var(--line);border-radius:7px;
+    background:var(--bg);color:var(--ink);font-family:var(--mono);font-size:12.5px;outline:0;
+  }
+  .fb-path-bar input:focus{border-color:var(--accent)}
+
+  .fb-list{flex:1;overflow:auto;padding:4px 0}
+  .fb-item{
+    display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:8px;
+    padding:7px 12px;border-bottom:1px solid rgba(36,49,70,.45);cursor:pointer;user-select:none;
+    font-size:13px;transition:background .12s;
+  }
+  .fb-item:hover{background:#1b273b}
+  .fb-icon{font-size:14px;text-align:center}
+  .fb-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fb-name.dir{color:#93b4ff;font-weight:600}
+  .fb-name.symlink{color:#fbbf24}
+  .fb-meta{font-family:var(--mono);font-size:11px;color:var(--muted);text-align:right;white-space:nowrap}
+  .fb-status{
+    padding:7px 12px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);
+    background:var(--sub);display:flex;align-items:center;justify-content:space-between;gap:8px;
+  }
+
+  /* Connect / Auth Modal */
+  .modal-backdrop{
+    display:none;position:fixed;inset:0;z-index:100;background:rgba(7,11,18,.72);backdrop-filter:blur(4px);
+    align-items:center;justify-content:center;padding:16px;
+  }
+  .modal-backdrop.open{display:flex}
+  .modal{
+    width:100%;max-width:440px;background:var(--panel);border:1px solid var(--line);
+    border-radius:16px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.5);
+  }
+  .modal h2{margin:0 0 6px;font-size:18px}
+  .modal p{margin:0 0 14px;color:var(--muted);font-size:13px}
+  .field{margin-bottom:11px}
+  .field label{display:block;margin-bottom:4px;font-size:12px;color:var(--muted)}
+  .field input,.field select{
+    width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;
+    background:var(--bg);color:var(--ink);font:inherit;font-size:13.5px;outline:0;
+  }
+  .field input:focus,.field select:focus{border-color:var(--accent)}
+  .grid-2{display:grid;grid-template-columns:1fr 100px;gap:10px}
+  .err-box{
+    display:none;margin-bottom:11px;padding:8px 11px;border-radius:8px;
+    background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#fecaca;font-size:12.5px;
+  }
+  .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="top-left">
+      <a class="back-btn" href="/">← 返回主页</a>
+      <span class="proto-badge">SSH</span>
+      <span class="target-label" id="targetLabel">未连接</span>
+      <span class="pill" id="profilePill">Profile: {{.ActiveProfile}}</span>
+    </div>
+    <div class="top-right">
+      <span class="pill" id="statusPill">待连接</span>
+      <button class="btn" id="btnToggleFiles" type="button" style="display:none">文件浏览器</button>
+      <button class="btn" id="btnNewConn" type="button">连接配置</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div class="term-pane">
+      <div id="terminal"></div>
+    </div>
+
+    <aside class="file-pane" id="filePane">
+      <div class="fb-head">
+        <strong>远程文件浏览器 (SCP)</strong>
+        <span class="pill" id="authBadge"></span>
+      </div>
+      <div class="fb-toolbar">
+        <button class="btn" id="btnHome" type="button" title="回到家目录">⌂ 家目录</button>
+        <button class="btn" id="btnUp" type="button" title="上一级目录">↑ 上一级</button>
+        <button class="btn" id="btnRefresh" type="button" title="刷新">↻ 刷新</button>
+        <button class="btn primary" id="btnUpload" type="button" title="上传文件">↑ 上传</button>
+        <input id="fileUploadInput" type="file" multiple style="display:none">
+      </div>
+      <form class="fb-path-bar" id="pathForm">
+        <input id="pathInput" type="text" placeholder="/root" aria-label="当前路径">
+        <button class="btn" type="submit">跳转</button>
+      </form>
+      <div class="fb-list" id="fileList"></div>
+      <div class="fb-status">
+        <span id="fbStatusText">双击文件下载，拖拽文件上传</span>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Connect / Auth Modal -->
+  <div class="modal-backdrop" id="connModal">
+    <div class="modal">
+      <h2 id="modalTitle">SSH 连接设置</h2>
+      <p id="modalDesc">优先使用所选 Profile 的 SSH 证书公钥，也可使用密码登录。</p>
+      <div class="err-box" id="modalErr"></div>
+      <form id="connForm">
+        <div class="grid-2">
+          <div class="field">
+            <label for="cHost">主机地址</label>
+            <input id="cHost" type="text" placeholder="10.0.0.5" required>
+          </div>
+          <div class="field">
+            <label for="cPort">端口</label>
+            <input id="cPort" type="number" min="1" max="65535" value="22" required>
+          </div>
+        </div>
+        <div class="grid-2" style="grid-template-columns:1fr 1fr">
+          <div class="field">
+            <label for="cUser">用户名</label>
+            <input id="cUser" type="text" placeholder="root" value="root" required>
+          </div>
+          <div class="field">
+            <label for="cProfile">Profile</label>
+            <select id="cProfile">
+              {{range .Profiles}}
+              <option value="{{.Name}}" {{if eq .Name $.ActiveProfile}}selected{{end}}>{{.Name}}</option>
+              {{end}}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="cAuthType">认证方式</label>
+          <select id="cAuthType">
+            <option value="auto">自动 (Profile 证书优先，失败转密码)</option>
+            <option value="key">仅 Profile 证书</option>
+            <option value="password">密码认证</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cPass">密码 (使用证书登录可留空)</label>
+          <input id="cPass" type="password" placeholder="输入 SSH 密码">
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+          <input id="cSaveCreds" type="checkbox">
+          <span>保存凭证到服务器 (同时启用右侧 SCP 文件浏览器)</span>
+        </label>
+        <div class="modal-actions">
+          <button class="btn" type="button" id="btnCloseModal">取消</button>
+          <button class="btn primary" type="submit">连接终端</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+<script src="/__wp/static/vendor/xterm/xterm.js"></script>
+<script src="/__wp/static/vendor/xterm/addon-fit.js"></script>
+<script>
+(function() {
+  const term = new window.Terminal({
+    cursorBlink: true,
+    fontSize: 14,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    theme: {
+      background: '#080d16',
+      foreground: '#e6edf7',
+      cursor: '#4c7dff'
+    }
+  });
+  const fitAddon = new window.FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(document.getElementById('terminal'));
+  fitAddon.fit();
+
+  let ws = null;
+  let sessionId = '';
+  let homeDir = '/';
+  let currentPath = '/';
+  let canBrowseFiles = false;
+  let awaitingAuthRetry = false;
+
+  const statusPill = document.getElementById('statusPill');
+  const targetLabel = document.getElementById('targetLabel');
+  const profilePill = document.getElementById('profilePill');
+  const filePane = document.getElementById('filePane');
+  const btnToggleFiles = document.getElementById('btnToggleFiles');
+  const authBadge = document.getElementById('authBadge');
+  const fileList = document.getElementById('fileList');
+  const pathInput = document.getElementById('pathInput');
+  const fbStatusText = document.getElementById('fbStatusText');
+
+  const connModal = document.getElementById('connModal');
+  const modalErr = document.getElementById('modalErr');
+  const cHost = document.getElementById('cHost');
+  const cPort = document.getElementById('cPort');
+  const cUser = document.getElementById('cUser');
+  const cProfile = document.getElementById('cProfile');
+  const cAuthType = document.getElementById('cAuthType');
+  const cPass = document.getElementById('cPass');
+  const cSaveCreds = document.getElementById('cSaveCreds');
+
+  function setStatus(text, cls) {
+    statusPill.textContent = text;
+    statusPill.className = 'pill' + (cls ? ' ' + cls : '');
+  }
+
+  function showModalError(msg) {
+    if (!msg) {
+      modalErr.style.display = 'none';
+      modalErr.textContent = '';
+      return;
+    }
+    modalErr.style.display = 'block';
+    modalErr.textContent = msg;
+  }
+
+  function resizeTerminal() {
+    fitAddon.fit();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+    }
+  }
+  window.addEventListener('resize', resizeTerminal);
+
+  term.onData((data) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data }));
+    }
+  });
+
+  function parseInitialTarget() {
+    const qs = new URLSearchParams(window.location.search);
+    let rest = window.location.pathname.replace(/^\/ssh\/?/, '');
+    rest = decodeURIComponent(rest).replace(/^\/+|\/+$/g, '');
+
+    let user = qs.get('user') || '';
+    let host = qs.get('host') || '';
+    let port = qs.get('port') || '22';
+    if (rest && !host) {
+      if (rest.includes('@')) {
+        const idx = rest.lastIndexOf('@');
+        if (!user) user = rest.slice(0, idx);
+        rest = rest.slice(idx + 1);
+      }
+      if (rest.includes(':')) {
+        const idx = rest.lastIndexOf(':');
+        host = rest.slice(0, idx);
+        if (!qs.get('port')) port = rest.slice(idx + 1) || '22';
+      } else {
+        host = rest;
+      }
+    }
+    return {
+      host,
+      port: parseInt(port, 10) || 22,
+      user: user || 'root',
+      profile: qs.get('profile') || cProfile.value || 'default',
+      auth: qs.get('auth') || 'auto',
+      bookmark: parseInt(qs.get('bookmark') || '0', 10) || 0
+    };
+  }
+
+  function connectSSH(cfg) {
+    if (ws) {
+      try { ws.close(); } catch (_) {}
+      ws = null;
+    }
+    awaitingAuthRetry = false;
+    sessionId = '';
+    canBrowseFiles = false;
+    filePane.classList.remove('visible');
+    btnToggleFiles.style.display = 'none';
+    showModalError('');
+    term.reset();
+    fitAddon.fit();
+
+    targetLabel.textContent = `${cfg.username || 'root'}@${cfg.host}:${cfg.port || 22}`;
+    profilePill.textContent = `Profile: ${cfg.profile || 'default'}`;
+    setStatus('连接中...', '');
+
+    const wsProto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(wsProto + window.location.host + '/ssh/ws');
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({
+        type: 'connect',
+        host: cfg.host,
+        port: cfg.port || 22,
+        username: cfg.username || 'root',
+        authType: cfg.authType || 'auto',
+        password: cfg.password || '',
+        profile: cfg.profile || 'default',
+        bookmarkId: cfg.bookmarkId || 0,
+        saveCreds: Boolean(cfg.saveCreds),
+        cols: term.cols,
+        rows: term.rows
+      }));
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(ev.data));
+        return;
+      }
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+
+      if (msg.type === 'connected') {
+        awaitingAuthRetry = false;
+        connModal.classList.remove('open');
+        sessionId = msg.sessionId;
+        homeDir = msg.homeDir || '/';
+        currentPath = homeDir;
+        canBrowseFiles = Boolean(msg.canBrowseFiles);
+        setStatus('已连接', 'ok');
+        term.focus();
+
+        if (canBrowseFiles) {
+          authBadge.textContent = msg.usedProfileKey ? '证书认证' : '已存凭证';
+          btnToggleFiles.style.display = 'inline-block';
+          filePane.classList.add('visible');
+          setTimeout(resizeTerminal, 50);
+          loadDir(homeDir);
+        } else {
+          filePane.classList.remove('visible');
+          btnToggleFiles.style.display = 'none';
+        }
+      } else if (msg.type === 'auth_required') {
+        awaitingAuthRetry = true;
+        setStatus('需要认证', '');
+        showModalError(msg.message || '请输入 SSH 密码');
+        connModal.classList.add('open');
+        cPass.focus();
+      } else if (msg.type === 'error') {
+        setStatus('连接失败', 'err');
+        showModalError(msg.message || '连接出错');
+        connModal.classList.add('open');
+      } else if (msg.type === 'closed') {
+        setStatus('已断开', '');
+        term.writeln('\r\n\x1b[33m[会话已结束]\x1b[0m');
+      }
+    };
+
+    ws.onclose = () => {
+      if (statusPill.textContent === '已连接' || statusPill.textContent === '连接中...') {
+        setStatus('连接关闭', '');
+      }
+    };
+  }
+
+  // File browser operations
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' K';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' M';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' G';
+  }
+
+  function joinRemotePath(base, name) {
+    if (!base || base === '/') return '/' + name;
+    return base.replace(/\/+$/, '') + '/' + name;
+  }
+
+  async function loadDir(targetPath) {
+    if (!sessionId || !canBrowseFiles) return;
+    fbStatusText.textContent = '正在加载目录...';
+    try {
+      const res = await fetch(`/ssh/ls?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath || '~')}`, {
+        credentials: 'same-origin'
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        fbStatusText.textContent = data.error || '加载失败';
+        return;
+      }
+      currentPath = data.path;
+      homeDir = data.homeDir || homeDir;
+      pathInput.value = currentPath;
+
+      const entries = (data.entries || []).slice().sort((a, b) => {
+        const order = (t) => t === 'dir' ? 0 : (t === 'symlink' ? 1 : 2);
+        const diff = order(a.type) - order(b.type);
+        return diff !== 0 ? diff : a.name.localeCompare(b.name);
+      });
+
+      if (!entries.length) {
+        fileList.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted);font-size:13px">空目录</div>';
+      } else {
+        fileList.innerHTML = entries.map(ent => {
+          const icon = ent.type === 'dir' ? '📁' : (ent.type === 'symlink' ? '🔗' : '📄');
+          const cls = ent.type === 'dir' ? 'dir' : (ent.type === 'symlink' ? 'symlink' : '');
+          const meta = ent.type === 'dir' ? ent.modified : `${formatSize(ent.size)} · ${ent.modified}`;
+          return `
+            <div class="fb-item" data-name="${escapeAttr(ent.name)}" data-type="${escapeAttr(ent.type)}">
+              <span class="fb-icon">${icon}</span>
+              <span class="fb-name ${cls}" title="${escapeAttr(ent.name + (ent.linkTarget ? ' -> ' + ent.linkTarget : ''))}">${escapeHtml(ent.name)}</span>
+              <span class="fb-meta">${escapeHtml(meta)}</span>
+            </div>
+          `;
+        }).join('');
+      }
+      fbStatusText.textContent = `共 ${entries.length} 项 · 双击文件下载，拖拽上传`;
+    } catch (e) {
+      fbStatusText.textContent = '目录请求错误: ' + e.message;
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function escapeAttr(s) { return escapeHtml(s); }
+
+  function triggerDownload(remotePath) {
+    const url = `/ssh/scp/download?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(remotePath)}`;
+    fbStatusText.textContent = '正在通过 SCP 下载 ' + remotePath.split('/').pop() + '...';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  fileList.addEventListener('click', (e) => {
+    const row = e.target.closest('.fb-item');
+    if (!row) return;
+    const type = row.getAttribute('data-type');
+    const name = row.getAttribute('data-name');
+    if (type === 'dir') {
+      loadDir(joinRemotePath(currentPath, name));
+    }
+  });
+
+  fileList.addEventListener('dblclick', (e) => {
+    const row = e.target.closest('.fb-item');
+    if (!row) return;
+    const type = row.getAttribute('data-type');
+    const name = row.getAttribute('data-name');
+    const fullPath = joinRemotePath(currentPath, name);
+    if (type === 'dir') {
+      loadDir(fullPath);
+    } else {
+      triggerDownload(fullPath);
+    }
+  });
+
+  document.getElementById('btnHome').addEventListener('click', () => loadDir(homeDir || '~'));
+  document.getElementById('btnUp').addEventListener('click', () => {
+    if (!currentPath || currentPath === '/') return;
+    const parts = currentPath.replace(/\/+$/, '').split('/');
+    parts.pop();
+    loadDir(parts.length <= 1 ? '/' : parts.join('/'));
+  });
+  document.getElementById('btnRefresh').addEventListener('click', () => loadDir(currentPath));
+  document.getElementById('pathForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    loadDir(pathInput.value.trim() || '~');
+  });
+
+  btnToggleFiles.addEventListener('click', () => {
+    filePane.classList.toggle('visible');
+    setTimeout(resizeTerminal, 40);
+  });
+
+  async function uploadFiles(files) {
+    if (!sessionId || !canBrowseFiles || !files || !files.length) return;
+    for (const file of files) {
+      fbStatusText.textContent = `正在通过 SCP 上传 ${file.name}...`;
+      const fd = new FormData();
+      fd.append('sessionId', sessionId);
+      fd.append('dir', currentPath);
+      fd.append('file', file);
+      const res = await fetch('/ssh/scp/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: fd
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        fbStatusText.textContent = `上传 ${file.name} 失败: ${out.error || '未知错误'}`;
+        return;
+      }
+    }
+    fbStatusText.textContent = `上传完成 (${files.length} 个文件)`;
+    loadDir(currentPath);
+  }
+
+  document.getElementById('btnUpload').addEventListener('click', () => {
+    document.getElementById('fileUploadInput').click();
+  });
+  document.getElementById('fileUploadInput').addEventListener('change', (e) => {
+    uploadFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  filePane.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    filePane.classList.add('drag-over');
+  });
+  filePane.addEventListener('dragleave', (e) => {
+    if (!filePane.contains(e.relatedTarget)) {
+      filePane.classList.remove('drag-over');
+    }
+  });
+  filePane.addEventListener('drop', (e) => {
+    e.preventDefault();
+    filePane.classList.remove('drag-over');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      uploadFiles(e.dataTransfer.files);
+    }
+  });
+
+  // Modal controls
+  document.getElementById('btnNewConn').addEventListener('click', () => {
+    awaitingAuthRetry = false;
+    showModalError('');
+    connModal.classList.add('open');
+  });
+  document.getElementById('btnCloseModal').addEventListener('click', () => connModal.classList.remove('open'));
+  document.getElementById('connForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (awaitingAuthRetry && ws && ws.readyState === WebSocket.OPEN) {
+      showModalError('');
+      ws.send(JSON.stringify({
+        type: 'auth',
+        username: cUser.value.trim(),
+        password: cPass.value,
+        saveCreds: cSaveCreds.checked
+      }));
+      return;
+    }
+    connectSSH({
+      host: cHost.value.trim(),
+      port: parseInt(cPort.value, 10) || 22,
+      username: cUser.value.trim(),
+      profile: cProfile.value,
+      authType: cAuthType.value,
+      password: cPass.value,
+      saveCreds: cSaveCreds.checked
+    });
+  });
+
+  // Initial auto-launch
+  const init = parseInitialTarget();
+  cHost.value = init.host;
+  cPort.value = String(init.port);
+  cUser.value = init.user;
+  cProfile.value = init.profile;
+  cAuthType.value = init.auth;
+
+  if (init.bookmark > 0) {
+    fetch('/__wp/api/bookmarks/connect?id=' + encodeURIComponent(init.bookmark), { credentials: 'same-origin' })
+      .then(r => r.ok ? r.json() : null)
+      .then(bm => {
+        if (bm && bm.host) {
+          cHost.value = bm.host;
+          cPort.value = String(bm.port || 22);
+          cUser.value = bm.username || 'root';
+          cProfile.value = bm.profile_name || 'default';
+          cAuthType.value = bm.auth_type || 'auto';
+          connectSSH({
+            host: bm.host,
+            port: bm.port || 22,
+            username: bm.username || 'root',
+            profile: bm.profile_name || 'default',
+            authType: bm.auth_type || 'auto',
+            bookmarkId: bm.id
+          });
+        } else {
+          connModal.classList.add('open');
+        }
+      })
+      .catch(() => connModal.classList.add('open'));
+  } else if (init.host) {
+    connectSSH({
+      host: init.host,
+      port: init.port,
+      username: init.user,
+      profile: init.profile,
+      authType: init.auth
+    });
+  } else {
+    connModal.classList.add('open');
+  }
+})();
+</script>
+</body>
+</html>

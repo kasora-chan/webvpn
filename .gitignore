@@ -1,1 +1,7 @@
 webvpn
+data/
+*.db
+*.db-shm
+*.db-wal
+webrdp/node_modules/
+webrdp/screenshots/

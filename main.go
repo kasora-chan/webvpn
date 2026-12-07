@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
+	"context"
 	"crypto/tls"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -15,21 +15,21 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const (
-	HookVersion       = "2.9"
+	HookVersion       = "3.0"
 	MaxHTMLRewriteLen = 2 * 1024 * 1024 // 2MB: HTML 缓冲重写上限，超出则流式透传
 	MaxAssetRewrite   = 4 * 1024 * 1024 // 4MB: CSS/JS 缓冲重写上限
 	BrowserCacheCC    = "public, max-age=600, stale-while-revalidate=604800"
 	StaticCacheTTL    = 4 * time.Hour
-	CookiePrefix      = "__wp_c_"
 )
 
 // rawRedirect 直接写入 Location 响应头，防止 http.Redirect 调用 path.Clean 把 "https://" 压缩成 "https:/"
@@ -38,107 +38,7 @@ func rawRedirect(w http.ResponseWriter, location string, code int) {
 	w.WriteHeader(code)
 }
 
-// ======================= 磁盘资源与模板热加载管理器 =======================
-
-type AssetLoader struct {
-	baseDir string
-	mu      sync.RWMutex
-
-	hookBody  []byte
-	hookMtime time.Time
-
-	tpls      map[string]*template.Template
-	tplMtimes map[string]time.Time
-}
-
-func NewAssetLoader(baseDir string) (*AssetLoader, error) {
-	loader := &AssetLoader{
-		baseDir:   baseDir,
-		tpls:      make(map[string]*template.Template),
-		tplMtimes: make(map[string]time.Time),
-	}
-	// 启动时校验文件是否存在并预热加载
-	if _, err := loader.GetHookJS(); err != nil {
-		return nil, fmt.Errorf("加载 static/hook.js 失败: %w", err)
-	}
-	for _, name := range []string{"home.html", "auth.html"} {
-		if _, err := loader.getTemplate(name); err != nil {
-			return nil, fmt.Errorf("加载 templates/%s 失败: %w", name, err)
-		}
-	}
-	return loader, nil
-}
-
-func (a *AssetLoader) GetHookJS() ([]byte, error) {
-	fp := filepath.Join(a.baseDir, "static", "hook.js")
-	info, err := os.Stat(fp)
-	if err != nil {
-		return nil, err
-	}
-
-	a.mu.RLock()
-	if a.hookBody != nil && info.ModTime().Equal(a.hookMtime) {
-		body := a.hookBody
-		a.mu.RUnlock()
-		return body, nil
-	}
-	a.mu.RUnlock()
-
-	data, err := os.ReadFile(fp)
-	if err != nil {
-		return nil, err
-	}
-
-	a.mu.Lock()
-	a.hookBody = data
-	a.hookMtime = info.ModTime()
-	a.mu.Unlock()
-	return data, nil
-}
-
-func (a *AssetLoader) getTemplate(name string) (*template.Template, error) {
-	fp := filepath.Join(a.baseDir, "templates", name)
-	info, err := os.Stat(fp)
-	if err != nil {
-		return nil, err
-	}
-
-	a.mu.RLock()
-	if tpl, ok := a.tpls[name]; ok && info.ModTime().Equal(a.tplMtimes[name]) {
-		a.mu.RUnlock()
-		return tpl, nil
-	}
-	a.mu.RUnlock()
-
-	tpl, err := template.ParseFiles(fp)
-	if err != nil {
-		return nil, err
-	}
-
-	a.mu.Lock()
-	a.tpls[name] = tpl
-	a.tplMtimes[name] = info.ModTime()
-	a.mu.Unlock()
-	return tpl, nil
-}
-
-func (a *AssetLoader) RenderTemplate(w http.ResponseWriter, status int, name string, data any) {
-	tpl, err := a.getTemplate(name)
-	if err != nil {
-		http.Error(w, "Template load error: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	var buf bytes.Buffer
-	if err := tpl.Execute(&buf, data); err != nil {
-		http.Error(w, "Template render error: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
-}
-
-// ======================= 内存边缘缓存层 (v2.4 Cache API 等价实现) =======================
+// ======================= 内存边缘缓存层 =======================
 
 type cacheEntry struct {
 	status    int
@@ -223,57 +123,114 @@ var (
 // ======================= 主服务与配置 =======================
 
 type ProxyServer struct {
-	password     string
+	mu           sync.RWMutex
 	passwordHash string
-	assets       *AssetLoader
-	httpClient   *http.Client
-}
 
-type homeTemplateData struct {
-	LastTarget      string
-	LastTargetClean string
+	store       *Store
+	assets      *AssetLoader
+	clientPool  *ClientPool
+	httpClient  *http.Client // optional fallback / test client
+	sshSessions *SSHSessionManager
+	rdpMgr      *WebRDPManager
 }
 
 type authTemplateData struct {
 	IsError bool
 }
 
-func NewProxyServer(password string, assets *AssetLoader) *ProxyServer {
-	var hash string
-	if password != "" {
-		sum := sha256.Sum256([]byte(password))
-		hash = hex.EncodeToString(sum[:])
-	}
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   15 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          200,
-		MaxIdleConnsPerHost:   20,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		DisableCompression:    true,
-	}
+func NewProxyServer(passwordHash string, store *Store, assets *AssetLoader, rdpMgr *WebRDPManager) *ProxyServer {
 	return &ProxyServer{
-		password:     password,
-		passwordHash: hash,
+		passwordHash: passwordHash,
+		store:        store,
 		assets:       assets,
-		httpClient: &http.Client{
-			Transport: transport,
-			Timeout:   60 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		clientPool:   NewClientPool(),
+		sshSessions:  NewSSHSessionManager(),
+		rdpMgr:       rdpMgr,
 	}
 }
 
+func (s *ProxyServer) getPasswordHash() string {
+	s.mu.RLock()
+	h := s.passwordHash
+	s.mu.RUnlock()
+	return h
+}
+
+func (s *ProxyServer) setPasswordHash(h string) {
+	s.mu.Lock()
+	s.passwordHash = h
+	s.mu.Unlock()
+}
+
+type proxyRequestContext struct {
+	profileName      string
+	proxyURL         string
+	disableSSLVerify bool
+	explicitProfile  bool
+	explicitInsecure bool
+}
+
+func (s *ProxyServer) extractRequestContext(r *http.Request) proxyRequestContext {
+	ctx := proxyRequestContext{profileName: "default"}
+
+	q := r.URL.Query()
+	if p := strings.TrimSpace(q.Get("__wp_profile")); p != "" {
+		ctx.profileName = p
+		ctx.explicitProfile = true
+	} else if p := strings.TrimSpace(r.Header.Get("X-WP-Profile")); p != "" {
+		ctx.profileName = p
+	} else if ref := r.Header.Get("Referer"); ref != "" {
+		if ru, err := url.Parse(ref); err == nil {
+			if rp := strings.TrimSpace(ru.Query().Get("__wp_profile")); rp != "" {
+				ctx.profileName = rp
+			}
+		}
+	}
+	if !ctx.explicitProfile && ctx.profileName == "default" {
+		if c, err := r.Cookie("wp_profile"); err == nil && strings.TrimSpace(c.Value) != "" {
+			ctx.profileName = strings.TrimSpace(c.Value)
+		}
+	}
+
+	if v := q.Get("__wp_insecure"); v != "" {
+		ctx.disableSSLVerify = v == "1" || strings.EqualFold(v, "true")
+		ctx.explicitInsecure = true
+	} else if v := r.Header.Get("X-WP-Insecure"); v != "" {
+		ctx.disableSSLVerify = v == "1" || strings.EqualFold(v, "true")
+	} else if ref := r.Header.Get("Referer"); ref != "" {
+		if ru, err := url.Parse(ref); err == nil {
+			if rv := ru.Query().Get("__wp_insecure"); rv != "" {
+				ctx.disableSSLVerify = rv == "1" || strings.EqualFold(rv, "true")
+			}
+		}
+	} else if c, err := r.Cookie("wp_insecure"); err == nil {
+		ctx.disableSSLVerify = c.Value == "1" || strings.EqualFold(c.Value, "true")
+	}
+
+	if s.store != nil {
+		if p, err := s.store.GetProfile(ctx.profileName); err == nil {
+			ctx.profileName = p.Name
+			ctx.proxyURL = p.ProxyURL
+		} else if def, err := s.store.GetProfile("default"); err == nil {
+			ctx.profileName = def.Name
+			ctx.proxyURL = def.ProxyURL
+		}
+	}
+	return ctx
+}
+
+func (s *ProxyServer) getClientForContext(ctx proxyRequestContext) (*http.Client, error) {
+	if s.httpClient != nil && ctx.proxyURL == "" && !ctx.disableSSLVerify {
+		return s.httpClient, nil
+	}
+	if s.clientPool == nil {
+		s.clientPool = NewClientPool()
+	}
+	return s.clientPool.Get(ctx.proxyURL, ctx.disableSSLVerify)
+}
+
 func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 1. robots.txt 恒定禁止收录 (v2.5)
+	// 1. robots.txt 恒定禁止收录
 	if r.URL.Path == "/robots.txt" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -281,13 +238,13 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 恶意爬虫 UA 拦截 (v2.5)
+	// 2. 恶意爬虫 UA 拦截
 	if reBadCrawlers.MatchString(r.Header.Get("User-Agent")) && !s.isAuthorized(r) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
-	// 3. 客户端 Hook 脚本 (从 static/hook.js 读取)
+	// 3. 客户端 Hook 脚本与静态资源
 	if r.URL.Path == "/__wp/hook.js" {
 		hookJS, err := s.assets.GetHookJS()
 		if err != nil {
@@ -295,13 +252,23 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(hookJS)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/__wp/static/") {
+		s.assets.ServeStatic(w, r, strings.TrimPrefix(r.URL.Path, "/__wp/static/"))
+		return
+	}
 
-	// 4. 访问密码校验与登录提交 (渲染 templates/auth.html)
+	// 4. SSH 证书公钥公开链接 (/ssh/cert/<profile_name>)
+	if strings.HasPrefix(r.URL.Path, "/ssh/cert/") {
+		s.handleSSHCertExport(w, r)
+		return
+	}
+
+	// 5. 访问密码校验与登录提交
 	if r.URL.Path == "/__wp/auth" && r.Method == http.MethodPost {
 		s.handleAuthSubmit(w, r)
 		return
@@ -317,23 +284,46 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. 首页与固定入口 (渲染 templates/home.html)
-	if (r.URL.Path == "/" && r.URL.RawQuery == "") || r.URL.Path == "/__wp/home" {
-		lastTarget := ""
-		if c, err := r.Cookie("wp_last"); err == nil {
-			if decoded, err := url.QueryUnescape(c.Value); err == nil {
-				lastTarget = decoded
-			}
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		s.assets.RenderTemplate(w, http.StatusOK, "home.html", homeTemplateData{
-			LastTarget:      lastTarget,
-			LastTargetClean: strings.TrimRight(lastTarget, "/"),
-		})
+	// 6. 内部 API
+	if strings.HasPrefix(r.URL.Path, "/__wp/api/") {
+		s.handleAPI(w, r)
 		return
 	}
 
-	// 6. 解析目标 URL 与规范化 302 重定向
+	// 7. 首页与页面视图 (/ , /__wp/home , /setting/* , /profile/*)
+	if (r.URL.Path == "/" && r.URL.RawQuery == "") || r.URL.Path == "/__wp/home" {
+		s.renderHomePage(w, r)
+		return
+	}
+	if r.URL.Path == "/setting" || strings.HasPrefix(r.URL.Path, "/setting/") {
+		s.renderSettingPage(w, r)
+		return
+	}
+	if r.URL.Path == "/profile" || strings.HasPrefix(r.URL.Path, "/profile/") {
+		s.renderProfilePage(w, r)
+		return
+	}
+
+	// 8. 其他协议网关 (/ssh/* , /vnc/* , /rdp/*)
+	if r.URL.Path == "/ssh" || strings.HasPrefix(r.URL.Path, "/ssh/") {
+		s.handleSSHRoute(w, r)
+		return
+	}
+	if r.URL.Path == "/vnc" || strings.HasPrefix(r.URL.Path, "/vnc/") {
+		s.handleVNCRoute(w, r)
+		return
+	}
+	if r.URL.Path == "/rdp" || strings.HasPrefix(r.URL.Path, "/rdp/") {
+		if s.rdpMgr == nil {
+			http.Error(w, "WebRDP service not configured", http.StatusServiceUnavailable)
+			return
+		}
+		s.rdpMgr.ServeHTTP(w, r)
+		return
+	}
+
+	// 9. 解析 HTTP/HTTPS 目标 URL 与规范化 302 重定向
+	reqCtx := s.extractRequestContext(r)
 	targetURL, needCanonicalRedirect := s.resolveTargetURL(r)
 	if targetURL == nil {
 		rawRedirect(w, "/__wp/home", http.StatusFound)
@@ -341,34 +331,205 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if needCanonicalRedirect && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		canonicalPath := "/" + targetURL.String()
-		rawRedirect(w, canonicalPath, http.StatusFound)
+		if reqCtx.explicitProfile {
+			http.SetCookie(w, &http.Cookie{Name: "wp_profile", Value: reqCtx.profileName, Path: "/", SameSite: http.SameSiteLaxMode})
+		}
+		if reqCtx.explicitInsecure {
+			val := "0"
+			if reqCtx.disableSSLVerify {
+				val = "1"
+			}
+			http.SetCookie(w, &http.Cookie{Name: "wp_insecure", Value: val, Path: "/", SameSite: http.SameSiteLaxMode})
+		}
+		rawRedirect(w, canonicalProxyPath(targetURL), http.StatusFound)
 		return
 	}
 
-	// 7. WebSocket 握手与双向隧道转发
+	// 10. WebSocket 握手与双向隧道转发
 	if isWebSocketUpgrade(r) {
-		s.handleWebSocket(w, r, targetURL)
+		s.handleWebSocket(w, r, targetURL, reqCtx)
 		return
 	}
 
-	// 8. 常规 HTTP/HTTPS 代理处理
-	s.handleHTTPProxy(w, r, targetURL)
+	// 11. 常规 HTTP/HTTPS 代理处理
+	s.handleHTTPProxy(w, r, targetURL, reqCtx)
+}
+
+func (s *ProxyServer) renderHomePage(w http.ResponseWriter, r *http.Request) {
+	profiles, _ := s.store.ListProfiles()
+	bookmarks, _ := s.store.ListBookmarks(false)
+	historyList, _ := s.store.ListHistory(30)
+
+	activeProfile := "default"
+	if c, err := r.Cookie("wp_profile"); err == nil && strings.TrimSpace(c.Value) != "" {
+		activeProfile = strings.TrimSpace(c.Value)
+	}
+	lastTarget := ""
+	if c, err := r.Cookie("wp_last"); err == nil {
+		if decoded, err := url.QueryUnescape(c.Value); err == nil {
+			lastTarget = decoded
+		}
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	s.assets.RenderTemplate(w, http.StatusOK, "home.html", map[string]any{
+		"ActiveNav":      "home",
+		"Profiles":       profiles,
+		"ActiveProfile":  activeProfile,
+		"Bookmarks":      bookmarks,
+		"History":        historyList,
+		"LastTarget":     lastTarget,
+		"LastLaunchPath": canonicalProxyPathFromString(lastTarget),
+	})
+}
+
+func (s *ProxyServer) renderSettingPage(w http.ResponseWriter, r *http.Request) {
+	profiles, _ := s.store.ListProfiles()
+	port, _ := s.store.GetSetting("port", "8787")
+	w.Header().Set("Cache-Control", "no-store")
+	s.assets.RenderTemplate(w, http.StatusOK, "setting.html", map[string]any{
+		"ActiveNav":       "setting",
+		"Profiles":        profiles,
+		"Port":            port,
+		"PasswordEnabled": s.getPasswordHash() != "",
+		"DataDir":         s.store.dataDir,
+		"ResourceDir":     s.assets.BaseDir(),
+	})
+}
+
+func (s *ProxyServer) renderProfilePage(w http.ResponseWriter, r *http.Request) {
+	profiles, _ := s.store.ListProfiles()
+	selectedName := strings.TrimPrefix(r.URL.Path, "/profile")
+	selectedName = strings.Trim(selectedName, "/")
+	if selectedName == "" {
+		if qName := strings.TrimSpace(r.URL.Query().Get("name")); qName != "" {
+			selectedName = qName
+		} else {
+			selectedName = "default"
+		}
+	}
+	selected, err := s.store.GetProfile(selectedName)
+	if err != nil {
+		selected, _ = s.store.GetProfile("default")
+		if selected != nil {
+			selectedName = selected.Name
+		}
+	}
+
+	var sites []CookieSiteSummary
+	var cookies []ProfileCookie
+	if selected != nil {
+		sites, _ = s.store.ListProfileCookieSites(selected.Name)
+		cookies, _ = s.store.ListProfileCookies(selected.Name, "")
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	s.assets.RenderTemplate(w, http.StatusOK, "profile.html", map[string]any{
+		"ActiveNav":       "profile",
+		"Profiles":        profiles,
+		"SelectedProfile": selected,
+		"SelectedName":    selectedName,
+		"Sites":           sites,
+		"Cookies":         cookies,
+		"Origin":          getProxyOrigin(r),
+	})
 }
 
 // ======================= 路由解析与规范化 =======================
+
+func stripInternalQuery(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return rawQuery
+	}
+	if !q.Has("__wp_profile") && !q.Has("__wp_insecure") {
+		return rawQuery
+	}
+	q.Del("__wp_profile")
+	q.Del("__wp_insecure")
+	return q.Encode()
+}
+
+func canonicalProxyPath(u *url.URL) string {
+	if u == nil {
+		return "/__wp/home"
+	}
+	p := u.EscapedPath()
+	if p == "" {
+		p = "/"
+	}
+	hostPart := u.Host
+	if u.User != nil {
+		hostPart = u.User.String() + "@" + hostPart
+	}
+	out := "/" + strings.ToLower(u.Scheme) + "/" + strings.ToLower(hostPart) + p
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
+}
+
+func canonicalProxyPathFromString(raw string) string {
+	u := normalizeInputURL(raw)
+	if u == nil {
+		return "/__wp/home"
+	}
+	return canonicalProxyPath(u)
+}
 
 func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 	rawPath := r.URL.EscapedPath()
 	if rawPath == "" {
 		rawPath = r.URL.Path
 	}
-	rawQuery := r.URL.RawQuery
+	rawQuery := stripInternalQuery(r.URL.RawQuery)
 
 	if r.URL.Path == "/" && r.URL.Query().Get("url") != "" {
 		u := normalizeInputURL(r.URL.Query().Get("url"))
 		if u != nil {
 			return u, true
+		}
+	}
+
+	// Canonical prefixes: /http/<host>/... and /https/<host>/...
+	for _, scheme := range []string{"https", "http"} {
+		prefix := "/" + scheme + "/"
+		if strings.HasPrefix(strings.ToLower(rawPath), prefix) {
+			rest := rawPath[len(prefix):]
+			lowerRest := strings.ToLower(rest)
+			needsRedirect := false
+			if strings.HasPrefix(lowerRest, "https://") || strings.HasPrefix(lowerRest, "http://") ||
+				strings.HasPrefix(lowerRest, "https:/") || strings.HasPrefix(lowerRest, "http:/") {
+				if u := normalizeInputURL(rest); u != nil {
+					if rawQuery != "" {
+						if u.RawQuery != "" {
+							u.RawQuery += "&" + rawQuery
+						} else {
+							u.RawQuery = rawQuery
+						}
+					}
+					return u, true
+				}
+			}
+			fullSpec := scheme + "://" + rest
+			if rawQuery != "" {
+				fullSpec += "?" + rawQuery
+			}
+			u, err := url.Parse(fullSpec)
+			if err == nil && u.Host != "" {
+				if u.Scheme != strings.ToLower(u.Scheme) || u.Host != strings.ToLower(u.Host) {
+					u.Scheme = strings.ToLower(u.Scheme)
+					u.Host = strings.ToLower(u.Host)
+					needsRedirect = true
+				}
+				if u.Path == "" {
+					u.Path = "/"
+				}
+				return u, needsRedirect
+			}
 		}
 	}
 
@@ -406,16 +567,12 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 		}
 		u, err := url.Parse(fullSpec)
 		if err == nil && u.Host != "" {
-			needsRedirect := false
-			if u.Scheme != strings.ToLower(u.Scheme) || u.Host != strings.ToLower(u.Host) {
-				u.Scheme = strings.ToLower(u.Scheme)
-				u.Host = strings.ToLower(u.Host)
-				needsRedirect = true
-			}
 			if u.Path == "" {
 				u.Path = "/"
 			}
-			return u, needsRedirect
+			u.Scheme = strings.ToLower(u.Scheme)
+			u.Host = strings.ToLower(u.Host)
+			return u, true
 		}
 	}
 
@@ -436,7 +593,11 @@ func (s *ProxyServer) resolveTargetURL(r *http.Request) (*url.URL, bool) {
 	if c, err := r.Cookie("wp_last"); err == nil && c.Value != "" {
 		if lastOrigin, err := url.QueryUnescape(c.Value); err == nil {
 			if base, err := url.Parse(lastOrigin); err == nil && base.Host != "" {
-				rel, err := url.Parse(r.URL.RequestURI())
+				relURI := r.URL.EscapedPath()
+				if rawQuery != "" {
+					relURI += "?" + rawQuery
+				}
+				rel, err := url.Parse(relURI)
 				if err == nil {
 					return base.ResolveReference(rel), false
 				}
@@ -487,13 +648,13 @@ func isLikelyDomain(seg string) bool {
 	return len(tld) >= 2 && len(tld) <= 18
 }
 
-// ======================= 核心 HTTP 代理与三层缓存 =======================
+// ======================= 核心 HTTP 代理与隔离 Cookie Jar =======================
 
-func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, targetURL *url.URL) {
+func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, targetURL *url.URL, reqCtx proxyRequestContext) {
 	proxyOrigin := getProxyOrigin(r)
 	isStaticSub := isStaticSubresource(r, targetURL)
 	useStaticCache := isStaticSub && r.Method == http.MethodGet && r.Header.Get("Range") == ""
-	cacheKey := r.Method + ":" + targetURL.String()
+	cacheKey := r.Method + ":" + reqCtx.profileName + ":" + targetURL.String()
 
 	if useStaticCache {
 		if entry, ok := defaultCache.Get(cacheKey); ok {
@@ -511,26 +672,30 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 		}
 	}
 
+	httpClient, err := s.getClientForContext(reqCtx)
+	if err != nil {
+		http.Error(w, "Proxy client configuration error: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), r.Body)
 	if err != nil {
 		http.Error(w, "Invalid upstream request: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 
-	// NewRequest cannot infer the size of an incoming streaming body.
 	outReq.ContentLength = r.ContentLength
 	copyRequestHeaders(r, outReq, targetURL, proxyOrigin)
 	dest := r.Header.Get("Sec-Fetch-Dest")
 	ext := strings.ToLower(path.Ext(targetURL.Path))
 	if useStaticCache && (dest == "script" || dest == "style" || ext == ".js" || ext == ".mjs" || ext == ".css") {
-		// Upstream validators describe the original resource, while the proxy changes its bytes.
 		outReq.Header.Del("If-None-Match")
 		outReq.Header.Del("If-Modified-Since")
 	}
-	restoreUpstreamCookies(r, outReq, targetURL)
+	s.restoreProfileCookies(r, outReq, targetURL, reqCtx.profileName)
 	outReq.Header.Set("Accept-Encoding", "gzip")
 
-	resp, err := s.httpClient.Do(outReq)
+	resp, err := httpClient.Do(outReq)
 	if err != nil {
 		http.Error(w, "Upstream fetch error: "+err.Error(), http.StatusBadGateway)
 		return
@@ -541,13 +706,24 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	copyAndSanitizeResponseHeaders(resp.Header, outHeader, targetURL, proxyOrigin)
 	cacheResponse := useStaticCache && resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Range") == ""
 
-	if !isStaticSub {
-		rewriteSetCookies(resp.Header.Values("Set-Cookie"), outHeader, targetURL, r.TLS != nil)
+	// Save Set-Cookie headers into the isolated SQLite cookie jar for this profile.
+	if setCookies := resp.Header.Values("Set-Cookie"); len(setCookies) > 0 && s.store != nil {
+		_ = s.store.SaveSetCookies(reqCtx.profileName, setCookies, targetURL)
 	}
 
 	if isNavigationRequest(r) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		originVal := url.QueryEscape(targetURL.Scheme + "://" + targetURL.Host)
 		outHeader.Add("Set-Cookie", fmt.Sprintf("wp_last=%s; Path=/; Max-Age=604800; SameSite=Lax", originVal))
+		if reqCtx.explicitProfile {
+			outHeader.Add("Set-Cookie", fmt.Sprintf("wp_profile=%s; Path=/; Max-Age=604800; SameSite=Lax", url.QueryEscape(reqCtx.profileName)))
+		}
+		if reqCtx.explicitInsecure {
+			val := "0"
+			if reqCtx.disableSSLVerify {
+				val = "1"
+			}
+			outHeader.Add("Set-Cookie", fmt.Sprintf("wp_insecure=%s; Path=/; Max-Age=604800; SameSite=Lax", val))
+		}
 	}
 
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -629,7 +805,8 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	switch {
 	case needsHTMLRewrite:
 		outHeader.Set("Cache-Control", "no-store")
-		rewritten = []byte(rewriteHTML(string(plainBytes), targetURL, proxyOrigin))
+		docCookiesB64 := s.encodedDocumentCookies(reqCtx.profileName, targetURL)
+		rewritten = []byte(rewriteHTMLWithContext(string(plainBytes), targetURL, proxyOrigin, reqCtx.profileName, reqCtx.disableSSLVerify, docCookiesB64))
 	case needsCSSRewrite:
 		rewritten = []byte(rewriteCSS(string(plainBytes), targetURL, proxyOrigin))
 	case needsJSRewrite:
@@ -657,7 +834,56 @@ func (s *ProxyServer) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	}
 }
 
-// ======================= HTML / CSS / JS 重写引擎 (v2.6) =======================
+func (s *ProxyServer) encodedDocumentCookies(profileName string, targetURL *url.URL) string {
+	if s.store == nil || targetURL == nil {
+		return ""
+	}
+	cookies, err := s.store.GetMatchingCookies(profileName, targetURL, false)
+	if err != nil || len(cookies) == 0 {
+		return ""
+	}
+	var pairs [][2]string
+	for _, c := range cookies {
+		pairs = append(pairs, [2]string{c.Name, c.Value})
+	}
+	b, err := json.Marshal(pairs)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func (s *ProxyServer) restoreProfileCookies(in *http.Request, out *http.Request, targetURL *url.URL, profileName string) {
+	cookieMap := make(map[string]string)
+
+	if s.store != nil {
+		if matched, err := s.store.GetMatchingCookies(profileName, targetURL, true); err == nil {
+			for _, c := range matched {
+				cookieMap[c.Name] = c.Value
+			}
+		}
+	}
+
+	host := strings.ToLower(targetURL.Hostname())
+	if isGoogleOrYouTube(host) {
+		if _, ok := cookieMap["CONSENT"]; !ok {
+			cookieMap["CONSENT"] = "YES+cb.20210720-07-p0.en+FX+410"
+		}
+		if _, ok := cookieMap["SOCS"]; !ok {
+			cookieMap["SOCS"] = "CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiAo_CmBg"
+		}
+	}
+
+	if len(cookieMap) > 0 {
+		var pairs []string
+		for k, v := range cookieMap {
+			pairs = append(pairs, k+"="+v)
+		}
+		out.Header.Set("Cookie", strings.Join(pairs, "; "))
+	}
+}
+
+// ======================= HTML / CSS / JS 重写引擎 =======================
 
 func toProxiedURL(rawRef string, base *url.URL, proxyOrigin string) string {
 	trimmed := strings.TrimSpace(rawRef)
@@ -670,8 +896,12 @@ func toProxiedURL(rawRef string, base *url.URL, proxyOrigin string) string {
 		strings.HasPrefix(lower, "tel:") || strings.HasPrefix(trimmed, "#") {
 		return rawRef
 	}
-	if strings.HasPrefix(trimmed, proxyOrigin+"/http://") ||
+	if strings.HasPrefix(trimmed, proxyOrigin+"/http/") ||
+		strings.HasPrefix(trimmed, proxyOrigin+"/https/") ||
+		strings.HasPrefix(trimmed, proxyOrigin+"/http://") ||
 		strings.HasPrefix(trimmed, proxyOrigin+"/https://") ||
+		strings.HasPrefix(trimmed, "/http/") ||
+		strings.HasPrefix(trimmed, "/https/") ||
 		strings.HasPrefix(trimmed, "/http://") ||
 		strings.HasPrefix(trimmed, "/https://") ||
 		strings.HasPrefix(trimmed, "/__wp/") {
@@ -685,11 +915,9 @@ func toProxiedURL(rawRef string, base *url.URL, proxyOrigin string) string {
 	if err != nil || (resolved.Scheme != "http" && resolved.Scheme != "https") {
 		return rawRef
 	}
-	return "/" + resolved.String()
+	return canonicalProxyPath(resolved)
 }
 
-// URL tokens may contain commas (for example data URLs). Only trailing commas
-// or a comma after a descriptor end a candidate.
 func rewriteSrcset(value string, base *url.URL, proxyOrigin string) string {
 	const whitespace = " \t\n\r\f"
 	var candidates []string
@@ -715,6 +943,10 @@ func rewriteSrcset(value string, base *url.URL, proxyOrigin string) string {
 }
 
 func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string {
+	return rewriteHTMLWithContext(htmlStr, targetURL, proxyOrigin, "default", false, "")
+}
+
+func rewriteHTMLWithContext(htmlStr string, targetURL *url.URL, proxyOrigin, profileName string, disableSSL bool, docCookiesB64 string) string {
 	htmlStr = reStripCSPMeta.ReplaceAllString(htmlStr, "")
 	htmlStr = reStripIntegrity.ReplaceAllString(htmlStr, "")
 
@@ -775,8 +1007,17 @@ func rewriteHTML(htmlStr string, targetURL *url.URL, proxyOrigin string) string 
 		return parts[1] + rewriteImportMap(parts[2], targetURL, proxyOrigin) + parts[3]
 	})
 
-	hookTag := fmt.Sprintf(`<script src="/__wp/hook.js?v=%s" data-target="%s"></script>`,
-		HookVersion, template.HTMLEscapeString(targetURL.String()))
+	insecureAttr := "0"
+	if disableSSL {
+		insecureAttr = "1"
+	}
+	hookTag := fmt.Sprintf(`<script src="/__wp/hook.js?v=%s" data-target="%s" data-profile="%s" data-insecure="%s" data-cookies="%s"></script>`,
+		HookVersion,
+		template.HTMLEscapeString(targetURL.String()),
+		template.HTMLEscapeString(profileName),
+		insecureAttr,
+		template.HTMLEscapeString(docCookiesB64),
+	)
 	if loc := reHeadTag.FindStringIndex(htmlStr); loc != nil {
 		htmlStr = htmlStr[:loc[1]] + hookTag + htmlStr[loc[1]:]
 	} else {
@@ -873,13 +1114,14 @@ func rewriteGitHubRouterLocation(source string) string {
 	return reReactRouterPath.ReplaceAllString(source, "${1}(${2}.__wpLocation??${2}.location)")
 }
 
-// ======================= 请求头保真与 Cookie 父域链 (v2.1) =======================
+// ======================= 请求头保真 =======================
 
 func copyRequestHeaders(in *http.Request, out *http.Request, targetURL *url.URL, proxyOrigin string) {
 	for k, vals := range in.Header {
 		lk := strings.ToLower(k)
 		if lk == "host" || lk == "cookie" || lk == "accept-encoding" ||
 			lk == "connection" || lk == "upgrade" ||
+			lk == "x-wp-profile" || lk == "x-wp-insecure" ||
 			strings.HasPrefix(lk, "cf-") || strings.HasPrefix(lk, "x-forwarded-") ||
 			strings.HasPrefix(lk, "sec-fetch-") {
 			continue
@@ -906,9 +1148,16 @@ func copyRequestHeaders(in *http.Request, out *http.Request, targetURL *url.URL,
 func extractRealURLFromProxyRef(ref string, proxyOrigin string) string {
 	trimmed := strings.TrimPrefix(ref, proxyOrigin)
 	trimmed = strings.TrimPrefix(trimmed, "/")
-	if strings.HasPrefix(trimmed, "https:/") && !strings.HasPrefix(trimmed, "https://") {
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https/") {
+		return "https://" + trimmed[len("https/"):]
+	}
+	if strings.HasPrefix(lower, "http/") {
+		return "http://" + trimmed[len("http/"):]
+	}
+	if strings.HasPrefix(lower, "https:/") && !strings.HasPrefix(lower, "https://") {
 		trimmed = "https://" + strings.TrimLeft(trimmed[len("https:/"):], "/")
-	} else if strings.HasPrefix(trimmed, "http:/") && !strings.HasPrefix(trimmed, "http://") {
+	} else if strings.HasPrefix(lower, "http:/") && !strings.HasPrefix(lower, "http://") {
 		trimmed = "http://" + strings.TrimLeft(trimmed[len("http:/"):], "/")
 	}
 	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
@@ -944,117 +1193,6 @@ func copyAndSanitizeResponseHeaders(in http.Header, out http.Header, targetURL *
 	out.Set("Access-Control-Allow-Origin", "*")
 }
 
-func rewriteSetCookies(rawCookies []string, outHeader http.Header, targetURL *url.URL, isHTTPS bool) {
-	host := strings.ToLower(targetURL.Hostname())
-	for _, raw := range rawCookies {
-		parts := strings.Split(raw, ";")
-		if len(parts) == 0 {
-			continue
-		}
-		kv := strings.SplitN(strings.TrimSpace(parts[0]), "=", 2)
-		if len(kv) != 2 {
-			continue
-		}
-		cName, cVal := kv[0], kv[1]
-		domainKey := host
-		var keptAttrs []string
-
-		for _, attr := range parts[1:] {
-			attr = strings.TrimSpace(attr)
-			if attr == "" {
-				continue
-			}
-			akv := strings.SplitN(attr, "=", 2)
-			aName := strings.ToLower(strings.TrimSpace(akv[0]))
-			switch aName {
-			case "domain":
-				if len(akv) == 2 {
-					d := strings.ToLower(strings.TrimSpace(akv[1]))
-					d = strings.TrimPrefix(d, ".")
-					if d != "" && (host == d || strings.HasSuffix(host, "."+d)) {
-						domainKey = "." + d
-					}
-				}
-			case "path":
-				keptAttrs = append(keptAttrs, "Path=/")
-			case "samesite", "secure", "partitioned":
-			default:
-				keptAttrs = append(keptAttrs, attr)
-			}
-		}
-
-		encodedDomain := strings.ReplaceAll(domainKey, ".", "_")
-		if strings.HasPrefix(domainKey, ".") {
-			encodedDomain = "dot" + encodedDomain
-		}
-		proxiedName := fmt.Sprintf("%s%s__%s", CookiePrefix, encodedDomain, cName)
-		finalCookie := fmt.Sprintf("%s=%s; Path=/", proxiedName, cVal)
-		for _, a := range keptAttrs {
-			if !strings.HasPrefix(strings.ToLower(a), "path=") {
-				finalCookie += "; " + a
-			}
-		}
-		if isHTTPS {
-			finalCookie += "; SameSite=None; Secure"
-		} else {
-			finalCookie += "; SameSite=Lax"
-		}
-		outHeader.Add("Set-Cookie", finalCookie)
-	}
-}
-
-func restoreUpstreamCookies(in *http.Request, out *http.Request, targetURL *url.URL) {
-	host := strings.ToLower(targetURL.Hostname())
-	allowedKeys := buildParentDomainKeys(host)
-
-	cookieMap := make(map[string]string)
-	for _, c := range in.Cookies() {
-		if !strings.HasPrefix(c.Name, CookiePrefix) {
-			continue
-		}
-		rest := strings.TrimPrefix(c.Name, CookiePrefix)
-		idx := strings.Index(rest, "__")
-		if idx == -1 {
-			continue
-		}
-		domKey, realName := rest[:idx], rest[idx+2:]
-		if allowedKeys[domKey] && realName != "" {
-			cookieMap[realName] = c.Value
-		}
-	}
-
-	if isGoogleOrYouTube(host) {
-		if _, ok := cookieMap["CONSENT"]; !ok {
-			cookieMap["CONSENT"] = "YES+cb.20210720-07-p0.en+FX+410"
-		}
-		if _, ok := cookieMap["SOCS"]; !ok {
-			cookieMap["SOCS"] = "CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiAo_CmBg"
-		}
-	}
-
-	if len(cookieMap) > 0 {
-		var pairs []string
-		for k, v := range cookieMap {
-			pairs = append(pairs, k+"="+v)
-		}
-		out.Header.Set("Cookie", strings.Join(pairs, "; "))
-	}
-}
-
-func buildParentDomainKeys(host string) map[string]bool {
-	keys := make(map[string]bool)
-	exact := strings.ReplaceAll(host, ".", "_")
-	keys[exact] = true
-	keys["dot_"+exact] = true
-
-	parts := strings.Split(host, ".")
-	for i := 0; i < len(parts)-1; i++ {
-		parent := strings.Join(parts[i:], "_")
-		keys["dot_"+parent] = true
-	}
-	return keys
-}
-
 func isGoogleOrYouTube(host string) bool {
 	return host == "google.com" || strings.HasSuffix(host, ".google.com") ||
 		host == "youtube.com" || strings.HasSuffix(host, ".youtube.com")
@@ -1066,7 +1204,7 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
-func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, targetURL *url.URL) {
+func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, targetURL *url.URL, reqCtx proxyRequestContext) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "WebSocket hijacking not supported", http.StatusInternalServerError)
@@ -1083,19 +1221,26 @@ func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, ta
 		}
 	}
 
-	var upstreamConn net.Conn
-	var err error
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	if isTLS {
-		upstreamConn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
-			ServerName: targetURL.Hostname(),
-		})
-	} else {
-		upstreamConn, err = dialer.Dial("tcp", addr)
-	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	rawConn, err := dialThroughProxy(ctx, reqCtx.proxyURL, "tcp", addr)
+	cancel()
 	if err != nil {
 		http.Error(w, "WebSocket upstream dial error: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+
+	var upstreamConn net.Conn = rawConn
+	if isTLS {
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			ServerName:         targetURL.Hostname(),
+			InsecureSkipVerify: reqCtx.disableSSLVerify,
+		})
+		if err := tlsConn.Handshake(); err != nil {
+			_ = rawConn.Close()
+			http.Error(w, "WebSocket TLS handshake error: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		upstreamConn = tlsConn
 	}
 	defer upstreamConn.Close()
 
@@ -1113,11 +1258,22 @@ func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, ta
 
 	for k, vals := range r.Header {
 		lk := strings.ToLower(k)
-		if lk == "host" || lk == "origin" || strings.HasPrefix(lk, "cf-") {
+		if lk == "host" || lk == "origin" || lk == "cookie" || lk == "x-wp-profile" || lk == "x-wp-insecure" || strings.HasPrefix(lk, "cf-") {
 			continue
 		}
 		for _, v := range vals {
 			fmt.Fprintf(upstreamConn, "%s: %s\r\n", k, v)
+		}
+	}
+
+	// Also attach matching profile cookies on WebSocket handshake!
+	if s.store != nil {
+		if matched, err := s.store.GetMatchingCookies(reqCtx.profileName, targetURL, true); err == nil && len(matched) > 0 {
+			var pairs []string
+			for _, c := range matched {
+				pairs = append(pairs, c.Name+"="+c.Value)
+			}
+			fmt.Fprintf(upstreamConn, "Cookie: %s\r\n", strings.Join(pairs, "; "))
 		}
 	}
 	fmt.Fprintf(upstreamConn, "\r\n")
@@ -1141,11 +1297,12 @@ func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, ta
 // ======================= 鉴权与辅助函数 =======================
 
 func (s *ProxyServer) isAuthorized(r *http.Request) bool {
-	if s.passwordHash == "" {
+	ph := s.getPasswordHash()
+	if ph == "" {
 		return true
 	}
 	c, err := r.Cookie("wp_auth")
-	return err == nil && strings.EqualFold(c.Value, s.passwordHash)
+	return err == nil && strings.EqualFold(c.Value, ph)
 }
 
 func (s *ProxyServer) handleAuthSubmit(w http.ResponseWriter, r *http.Request) {
@@ -1153,13 +1310,13 @@ func (s *ProxyServer) handleAuthSubmit(w http.ResponseWriter, r *http.Request) {
 	pwd := r.FormValue("password")
 	digest := r.FormValue("digest")
 	if digest == "" && pwd != "" {
-		sum := sha256.Sum256([]byte(pwd))
-		digest = hex.EncodeToString(sum[:])
+		digest = hashPassword(pwd)
 	}
-	if strings.EqualFold(digest, s.passwordHash) {
+	ph := s.getPasswordHash()
+	if ph == "" || strings.EqualFold(digest, ph) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "wp_auth",
-			Value:    s.passwordHash,
+			Value:    ph,
 			Path:     "/",
 			MaxAge:   7 * 86400,
 			HttpOnly: false,
@@ -1201,27 +1358,67 @@ func getProxyOrigin(r *http.Request) string {
 
 // ======================= 启动入口 =======================
 
-func main() {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8787"
+func resolveResourceDir() string {
+	if v := strings.TrimSpace(os.Getenv("RESOURCE")); v != "" {
+		return v
 	}
-	password := os.Getenv("PASSWORD")
-	assetDir := os.Getenv("ASSET_DIR")
-	if assetDir == "" {
-		assetDir = "."
+	if v := strings.TrimSpace(os.Getenv("ASSET_DIR")); v != "" {
+		return v
+	}
+	return "."
+}
+
+func resolveDataDir() string {
+	if v := strings.TrimSpace(os.Getenv("DATA")); v != "" {
+		return v
+	}
+	return "./data"
+}
+
+func main() {
+	dataDir := resolveDataDir()
+	resourceDir := resolveResourceDir()
+
+	store, err := OpenStore(dataDir)
+	if err != nil {
+		log.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer store.Close()
+
+	// PORT and PASSWORD env vars are read ONLY on first initialization and persisted in SQLite.
+	port, passwordHash, err := store.InitBootstrap(os.Getenv("PORT"), os.Getenv("PASSWORD"))
+	if err != nil {
+		log.Fatalf("初始化系统配置失败: %v", err)
 	}
 
-	assets, err := NewAssetLoader(assetDir)
+	assets, err := NewAssetLoader(resourceDir)
 	if err != nil {
 		log.Fatalf("初始化资源文件失败: %v", err)
 	}
 
-	srv := NewProxyServer(password, assets)
+	rdpMgr := NewWebRDPManager(resourceDir)
+	defer rdpMgr.Stop()
+
+	srv := NewProxyServer(passwordHash, store, assets, rdpMgr)
 	addr := ":" + port
-	log.Printf("Webvpn (Go v2.6) listening on http://localhost%s (assets: %s, password enabled: %v)",
-		addr, assetDir, password != "")
-	if err := http.ListenAndServe(addr, srv); err != nil {
+	httpSrv := &http.Server{
+		Addr:    addr,
+		Handler: srv,
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		rdpMgr.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx)
+	}()
+
+	log.Printf("WebVPN (v3.0) listening on http://localhost%s (data: %s, resource: %s, password enabled: %v)",
+		addr, dataDir, resourceDir, passwordHash != "")
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
 }

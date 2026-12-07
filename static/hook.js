@@ -4,14 +4,19 @@
 
   const curScript = document.currentScript || document.querySelector('script[data-target]');
   const initTarget = (curScript && curScript.getAttribute('data-target')) || '';
+  const activeProfile = (curScript && curScript.getAttribute('data-profile')) || 'default';
+  const activeInsecure = (curScript && curScript.getAttribute('data-insecure')) || '0';
+  const initCookiesB64 = (curScript && curScript.getAttribute('data-cookies')) || '';
+
   let targetURLObj;
   try {
-    targetURLObj = new URL(initTarget || location.pathname.slice(1));
+    targetURLObj = new URL(initTarget || unwrapRawPath(location.pathname + location.search + location.hash));
   } catch (e) {
     return;
   }
 
   const proxyOrigin = location.origin;
+  const origFetch = window.fetch ? window.fetch.bind(window) : null;
 
   function normalizeScheme(raw) {
     if (/^https:\/[^/]/i.test(raw)) return 'https://' + raw.slice(7);
@@ -19,46 +24,121 @@
     return raw;
   }
 
+  function unwrapRawPath(pathAndRest) {
+    const clean = pathAndRest.startsWith('/') ? pathAndRest.slice(1) : pathAndRest;
+    if (/^https\//i.test(clean)) return 'https://' + clean.slice(6);
+    if (/^http\//i.test(clean)) return 'http://' + clean.slice(5);
+    return normalizeScheme(clean);
+  }
+
   function unwrapURL(u) {
     try {
       const parsed = new URL(u, proxyOrigin);
       if (parsed.origin === proxyOrigin) {
-        const raw = normalizeScheme(parsed.pathname.slice(1) + parsed.search + parsed.hash);
+        const raw = unwrapRawPath(parsed.pathname + parsed.search + parsed.hash);
         if (/^https?:\/\//i.test(raw)) return raw;
       }
     } catch (e) {}
     return targetURLObj.href;
   }
 
+  function toProxyPath(resolved) {
+    const scheme = resolved.protocol.replace(/:$/, '').toLowerCase();
+    return proxyOrigin + '/' + scheme + '/' + resolved.host + resolved.pathname + resolved.search + resolved.hash;
+  }
+
   function wrapURL(raw) {
     if (!raw || typeof raw !== 'string') return raw;
     const t = raw.trim();
     if (!t || /^(javascript:|data:|blob:|mailto:|tel:|#)/i.test(t)) return raw;
-    if (t.startsWith(proxyOrigin + '/http://') || t.startsWith(proxyOrigin + '/https://') ||
-        t.startsWith('/http://') || t.startsWith('/https://') || t.startsWith('/__wp/')) {
+    if (
+      t.startsWith(proxyOrigin + '/http/') || t.startsWith(proxyOrigin + '/https/') ||
+      t.startsWith(proxyOrigin + '/http://') || t.startsWith(proxyOrigin + '/https://') ||
+      t.startsWith('/http/') || t.startsWith('/https/') ||
+      t.startsWith('/http://') || t.startsWith('/https://') ||
+      t.startsWith('/__wp/') || t.startsWith('/ssh/') || t.startsWith('/vnc/') ||
+      t.startsWith('/rdp/') || t.startsWith('/setting/') || t.startsWith('/profile/')
+    ) {
       return raw;
     }
     try {
       const currentReal = new URL(unwrapURL(location.href));
       const resolved = new URL(t, currentReal);
       if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
-        // Some loaders prepend the upstream origin to a path already rewritten by the proxy.
+        // Some loaders prepend upstream origin onto an already proxied path.
         if (resolved.origin === currentReal.origin &&
-            resolved.pathname.startsWith('/' + currentReal.origin + '/')) {
+            (resolved.pathname.startsWith('/http/') || resolved.pathname.startsWith('/https/'))) {
           return proxyOrigin + resolved.pathname + resolved.search + resolved.hash;
         }
-        return proxyOrigin + '/' + resolved.href;
+        return toProxyPath(resolved);
       }
       if (resolved.protocol === 'ws:' || resolved.protocol === 'wss:') {
         const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-        const httpEquivalent = (resolved.protocol === 'wss:' ? 'https://' : 'http://') + resolved.host + resolved.pathname + resolved.search;
-        return wsProto + location.host + '/' + httpEquivalent;
+        const subProto = resolved.protocol === 'wss:' ? 'https/' : 'http/';
+        return wsProto + location.host + '/' + subProto + resolved.host + resolved.pathname + resolved.search;
       }
     } catch (e) {}
     return raw;
   }
 
-  // 1. v2.6 __wpLocation 替身 (读返回真实目标 URL，写经代理导航)
+  // 0. Profile-isolated virtualized document.cookie
+  const jarMap = new Map();
+  if (initCookiesB64) {
+    try {
+      const decoded = JSON.parse(atob(initCookiesB64));
+      if (Array.isArray(decoded)) {
+        for (const pair of decoded) {
+          if (Array.isArray(pair) && pair.length >= 2) {
+            jarMap.set(String(pair[0]), String(pair[1]));
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  try {
+    Object.defineProperty(Document.prototype, 'cookie', {
+      configurable: true,
+      get() {
+        const parts = [];
+        for (const [k, v] of jarMap.entries()) {
+          parts.push(k + '=' + v);
+        }
+        return parts.join('; ');
+      },
+      set(rawVal) {
+        const s = String(rawVal || '');
+        const semi = s.indexOf(';');
+        const first = semi >= 0 ? s.slice(0, semi) : s;
+        const eq = first.indexOf('=');
+        if (eq > 0) {
+          const name = first.slice(0, eq).trim();
+          const val = first.slice(eq + 1).trim();
+          const lower = s.toLowerCase();
+          if (/;\s*max-age\s*=\s*0\b/.test(lower) || /;\s*max-age\s*=\s*-/.test(lower)) {
+            jarMap.delete(name);
+          } else {
+            jarMap.set(name, val);
+          }
+          if (origFetch) {
+            origFetch(proxyOrigin + '/__wp/api/jar-cookie', {
+              method: 'POST',
+              credentials: 'same-origin',
+              keepalive: true,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                profile: activeProfile,
+                url: unwrapURL(location.href),
+                cookie: s
+              })
+            }).catch(() => {});
+          }
+        }
+      }
+    });
+  } catch (e) {}
+
+  // 1. __wpLocation stub
   const locStub = {
     get href() { return unwrapURL(location.href); },
     set href(v) { location.href = wrapURL(String(v)); },
@@ -99,7 +179,7 @@
     set(v) { location.href = wrapURL(String(v)); }
   });
 
-  // 2. document.URL / documentURI / baseURI 伪装
+  // 2. document.URL / documentURI / baseURI spoof
   ['URL', 'documentURI', 'baseURI'].forEach(prop => {
     try {
       Object.defineProperty(Document.prototype, prop, {
@@ -109,20 +189,29 @@
     } catch (e) {}
   });
 
-  // 3. fetch / XHR / open / sendBeacon / EventSource / WebSocket 劫持
-  function proxiedFetch(fetch) {
+  // 3. fetch / XHR / open / sendBeacon / EventSource / WebSocket interception
+  function proxiedFetch(fetchFn) {
     return function(input, init) {
+      let urlStr;
       if (input && typeof input.url === 'string') {
-        input = new Request(wrapURL(input.url), input);
+        urlStr = wrapURL(input.url);
+        input = new Request(urlStr, input);
       } else {
-        input = wrapURL(String(input));
+        urlStr = wrapURL(String(input));
+        input = urlStr;
       }
-      return fetch.call(this, input, init);
+      if (typeof urlStr === 'string' && urlStr.startsWith(proxyOrigin) && !urlStr.startsWith(proxyOrigin + '/__wp/')) {
+        init = init ? { ...init } : {};
+        const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+        if (!headers.has('X-WP-Profile')) headers.set('X-WP-Profile', activeProfile);
+        if (!headers.has('X-WP-Insecure')) headers.set('X-WP-Insecure', activeInsecure);
+        init.headers = headers;
+      }
+      return fetchFn.call(this, input, init);
     };
   }
   if (window.fetch) window.fetch = proxiedFetch(window.fetch);
 
-  // Empty same-origin frames inherit the document URL, but have a fresh fetch function.
   const frameWindow = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
   const wrappedFrameFetch = new WeakSet();
   if (frameWindow?.configurable && frameWindow.get) {
@@ -132,13 +221,11 @@
         const child = frameWindow.get.call(this);
         try {
           if (child?.location.href === 'about:blank' && child.fetch && !wrappedFrameFetch.has(child.fetch)) {
-            const fetch = proxiedFetch(child.fetch);
-            wrappedFrameFetch.add(fetch);
-            child.fetch = fetch;
+            const fetchFn = proxiedFetch(child.fetch);
+            wrappedFrameFetch.add(fetchFn);
+            child.fetch = fetchFn;
           }
-        } catch (e) {
-          // Cross-origin frames control their own network APIs.
-        }
+        } catch (e) {}
         return child;
       }
     });
@@ -161,8 +248,20 @@
   }
 
   const origXHROpen = XMLHttpRequest.prototype.open;
+  const origXHRSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-    return origXHROpen.call(this, method, wrapURL(String(url)), ...rest);
+    const wrapped = wrapURL(String(url));
+    this.__wpWrappedURL = wrapped;
+    return origXHROpen.call(this, method, wrapped, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function(...args) {
+    try {
+      if (this.__wpWrappedURL && String(this.__wpWrappedURL).startsWith(proxyOrigin)) {
+        this.setRequestHeader('X-WP-Profile', activeProfile);
+        this.setRequestHeader('X-WP-Insecure', activeInsecure);
+      }
+    } catch (e) {}
+    return origXHRSend.apply(this, args);
   };
 
   const origOpen = window.open;
@@ -193,7 +292,7 @@
     window.WebSocket.prototype = OrigWS.prototype;
   }
 
-  // 4. History pushState / replaceState 劫持
+  // 4. History pushState / replaceState interception
   ['pushState', 'replaceState'].forEach(fn => {
     const orig = History.prototype[fn];
     History.prototype[fn] = function(state, title, url) {
@@ -201,7 +300,7 @@
     };
   });
 
-  // 5. setAttribute & MutationObserver 动态重写 + script 失败去 integrity 重试 (v2.6)
+  // 5. setAttribute & MutationObserver dynamic rewrite
   const urlAttrs = new Set(['href', 'src', 'action', 'formaction', 'poster', 'data']);
   const candidateAttrs = new Set(['srcset', 'imagesrcset']);
   function rewriteCandidates(value) {

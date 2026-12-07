@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>控制面板与设置 - WebVPN Pro</title>
+<style>
+  :root{
+    color-scheme:light dark;
+    --bg:#eef1f6; --surface:#ffffff; --hover:#f4f7fc; --subbg:#f7f9fc;
+    --ink:#16202c; --muted:#5c6b7e; --line:#dce2ec;
+    --accent:#2f5bff; --accent-ink:#ffffff; --accent-hover:#2048dd;
+    --danger:#d9383a; --ok:#129468;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0c121d; --surface:#141d2c; --hover:#1b263a; --subbg:#101724;
+      --ink:#e8eef7; --muted:#92a2b8; --line:#253247;
+      --accent:#6b8cff; --accent-ink:#0b1220; --accent-hover:#87a2ff;
+      --danger:#f87171; --ok:#34d399;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5}
+  main{max-width:960px;margin:0 auto;padding:28px 20px 72px}
+  h1{margin:0 0 8px;font-size:26px}
+  .sub{margin:0 0 24px;color:var(--muted);font-size:14px}
+
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+  @media (max-width:780px){.grid{grid-template-columns:1fr}}
+
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-bottom:20px}
+  .card-head{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+  .card-head h2{margin:0;font-size:16px}
+  .card-body{padding:18px}
+
+  .form-row{margin-bottom:12px}
+  .form-row label{display:block;margin-bottom:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
+  input[type="text"], input[type="password"], input[type="number"]{
+    width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+    background:var(--subbg);color:var(--ink);font:inherit;font-size:14px;outline:0;
+  }
+  input:focus{border-color:var(--accent)}
+
+  .btn{
+    padding:8px 15px;border-radius:9px;border:1px solid var(--line);background:var(--subbg);
+    color:var(--ink);font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;text-decoration:none;
+  }
+  .btn:hover{border-color:var(--accent);background:var(--hover)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+  .btn.primary:hover{background:var(--accent-hover)}
+  .btn.danger{color:var(--danger)}
+  .btn.sm{padding:5px 10px;font-size:12px}
+
+  .msg{display:none;padding:9px 12px;border-radius:9px;font-size:13px;margin-top:12px}
+  .msg.ok{display:block;background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+  .msg.err{display:block;background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
+
+  .plist{list-style:none;margin:0 0 14px;padding:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .plist li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+  .plist li:last-child{border-bottom:0}
+  .mono{font-family:var(--mono)}
+  .muted{color:var(--muted);font-size:12.5px}
+
+  .kv{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+  .kv:last-child{border-bottom:0}
+</style>
+{{template "nav_css" .}}
+</head>
+<body>
+{{template "nav" .}}
+
+<main>
+  <h1>控制面板</h1>
+  <p class="sub">管理访问密码、Profile 隔离配置及 SQLite 持久化参数。</p>
+
+  <div class="grid">
+    <section class="card">
+      <div class="card-head">
+        <h2>访问密码设置</h2>
+        <span class="muted">{{if .PasswordEnabled}}已启用密码保护{{else}}未设置密码{{end}}</span>
+      </div>
+      <div class="card-body">
+        <form id="pwdForm">
+          {{if .PasswordEnabled}}
+          <div class="form-row">
+            <label for="curPwd">当前密码</label>
+            <input id="curPwd" type="password" required>
+          </div>
+          {{end}}
+          <div class="form-row">
+            <label for="newPwd">新密码 (留空并保存则关闭密码保护)</label>
+            <input id="newPwd" type="password" placeholder="输入新密码">
+          </div>
+          <div class="form-row">
+            <label for="confPwd">确认新密码</label>
+            <input id="confPwd" type="password" placeholder="再次输入新密码">
+          </div>
+          <button class="btn primary" type="submit">保存密码</button>
+          <div id="pwdMsg" class="msg"></div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Profile 增删管理</h2>
+        <a class="btn sm" href="/profile/">进入详细配置 →</a>
+      </div>
+      <div class="card-body">
+        <ul class="plist" id="profileList">
+          {{range .Profiles}}
+          <li>
+            <div>
+              <strong class="mono">{{.Name}}</strong>
+              <div class="muted">{{if .ProxyURL}}代理: {{.ProxyURL}}{{else}}直连 (无代理){{end}}</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <a class="btn sm" href="/profile/{{.Name}}">配置</a>
+              {{if ne .Name "default"}}
+              <button class="btn sm danger" type="button" data-del-profile="{{.Name}}">删除</button>
+              {{end}}
+            </div>
+          </li>
+          {{end}}
+        </ul>
+        <form id="addProfileForm" style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="addProfileName" type="text" placeholder="新 Profile 名称 (如 work)" style="flex:1;min-width:140px" required>
+          <input id="addProfileProxy" type="text" placeholder="代理 (可选，如 socks5://127.0.0.1:1080)" style="flex:1.4;min-width:180px">
+          <button class="btn primary" type="submit">+ 添加 Profile</button>
+        </form>
+        <div id="profMsg" class="msg"></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>监听端口与持久化目录</h2>
+    </div>
+    <div class="card-body">
+      <form id="portForm" style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+        <div style="flex:1;min-width:180px">
+          <label for="portInput" style="display:block;margin-bottom:5px;font-size:12.5px;font-weight:600;color:var(--muted)">持久化监听端口 (仅首次初始化读取环境变量 PORT，之后以 SQLite 为准)</label>
+          <input id="portInput" type="number" min="1" max="65535" value="{{.Port}}" required>
+        </div>
+        <button class="btn primary" type="submit">保存端口配置</button>
+      </form>
+      <div id="portMsg" class="msg" style="margin-bottom:12px"></div>
+
+      <div class="kv"><span class="muted">数据存储目录 (DATA)</span><code class="mono">{{.DataDir}}</code></div>
+      <div class="kv"><span class="muted">资源模板目录 (RESOURCE)</span><code class="mono">{{.ResourceDir}}</code></div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function() {
+  function showMsg(el, text, ok) {
+    el.textContent = text;
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+  }
+
+  document.getElementById('pwdForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const curEl = document.getElementById('curPwd');
+    const cur = curEl ? curEl.value : '';
+    const np = document.getElementById('newPwd').value;
+    const cp = document.getElementById('confPwd').value;
+    const msgEl = document.getElementById('pwdMsg');
+    if (np !== cp) return showMsg(msgEl, '两次输入的新密码不一致', false);
+
+    const res = await fetch('/__wp/api/settings/password', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password: cur, new_password: np })
+    });
+    const out = await res.json();
+    if (!res.ok) return showMsg(msgEl, out.error || '修改失败', false);
+    showMsg(msgEl, out.password_enabled ? '密码已更新并持久化到 SQLite' : '已关闭访问密码保护', true);
+    setTimeout(() => location.reload(), 600);
+  });
+
+  document.getElementById('addProfileForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('addProfileName').value.trim();
+    const proxy_url = document.getElementById('addProfileProxy').value.trim();
+    const msgEl = document.getElementById('profMsg');
+    const res = await fetch('/__wp/api/profiles', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, proxy_url })
+    });
+    const out = await res.json();
+    if (!res.ok) return showMsg(msgEl, out.error || '添加失败', false);
+    location.reload();
+  });
+
+  document.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('[data-del-profile]');
+    if (!delBtn) return;
+    const name = delBtn.getAttribute('data-del-profile');
+    if (!confirm(`确定删除 Profile "${name}"？`)) return;
+    const res = await fetch('/__wp/api/profiles?name=' + encodeURIComponent(name), {
+      method: 'DELETE',
+      credentials: 'same-origin'
+    });
+    if (res.ok) location.reload();
+    else {
+      const out = await res.json();
+      showMsg(document.getElementById('profMsg'), out.error || '删除失败', false);
+    }
+  });
+
+  document.getElementById('portForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const port = document.getElementById('portInput').value.trim();
+    const msgEl = document.getElementById('portMsg');
+    const res = await fetch('/__wp/api/settings/port', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ port })
+    });
+    const out = await res.json();
+    if (!res.ok) return showMsg(msgEl, out.error || '保存失败', false);
+    showMsg(msgEl, `端口已保存为 ${out.port}，重启服务后生效`, true);
+  });
+})();
+</script>
+</body>
+</html>

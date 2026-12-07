@@ -1,0 +1,11 @@
+.git
+.agents
+.aws
+.codex
+data/
+*.db
+*.db-shm
+*.db-wal
+webvpn
+webrdp/node_modules
+webrdp/screenshots
